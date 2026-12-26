@@ -9,7 +9,7 @@ from typing import Tuple, Dict, List, Optional, Any, Union
 from functools import lru_cache
 import os
 import re
-import tempfile
+from utils.temp_files import temporary_file
 import numpy as np
 import cv2
 from PIL import Image
@@ -415,6 +415,7 @@ def extract_text_blocks(image: np.ndarray, language: str = 'ces') -> List[Dict[s
     # Získání správného jazykového kódu
     lang_code = lang_map.get(language, 'ces')
     
+    processed_image = image
     try:
         # Předzpracování obrázku
         processed_image = preprocess_image(image)
@@ -445,36 +446,32 @@ def extract_text_blocks(image: np.ndarray, language: str = 'ces') -> List[Dict[s
     except Exception as e:
         logger.error(f"Chyba při extrakci textových bloků: {str(e)}")
         
-        # Fallback na metodu založenou na souborech
-        with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as tmp:
-            tmp_filename = tmp.name
-            try:
-                cv2.imwrite(tmp_filename, processed_image)
+        # Fallback na metodu založenou na souborech; dočasný soubor se
+        # smaže i při výjimce (SCA-03, viz docs/SOUKROMI-A-SOUBORY.md).
+        with temporary_file(suffix='.png') as tmp_filename:
+            cv2.imwrite(tmp_filename, processed_image)
                 
-                # Extrakce textu s daty o pozicích
-                custom_config = f'--oem {OCR_CONFIG["oem"]} --psm {OCR_CONFIG["psm"]} -l {lang_code}'
-                data = pytesseract.image_to_data(Image.open(tmp_filename), config=custom_config, output_type=pytesseract.Output.DICT)
+            # Extrakce textu s daty o pozicích
+            custom_config = f'--oem {OCR_CONFIG["oem"]} --psm {OCR_CONFIG["psm"]} -l {lang_code}'
+            data = pytesseract.image_to_data(Image.open(tmp_filename), config=custom_config, output_type=pytesseract.Output.DICT)
                 
-                blocks = []
-                for i in range(len(data['text'])):
-                    if int(data['conf'][i]) > OCR_CONFIG['confidence_threshold'] and data['text'][i].strip():
-                        block = {
-                            'text': data['text'][i].strip(),
-                            'x': data['left'][i],
-                            'y': data['top'][i],
-                            'width': data['width'][i],
-                            'height': data['height'][i],
-                            'conf': data['conf'][i]
-                        }
+            blocks = []
+            for i in range(len(data['text'])):
+                if int(data['conf'][i]) > OCR_CONFIG['confidence_threshold'] and data['text'][i].strip():
+                    block = {
+                        'text': data['text'][i].strip(),
+                        'x': data['left'][i],
+                        'y': data['top'][i],
+                        'width': data['width'][i],
+                        'height': data['height'][i],
+                        'conf': data['conf'][i]
+                    }
                         
-                        blocks.append(block)
+                    blocks.append(block)
                         
-                return blocks
+            return blocks
                 
-            finally:
-                if os.path.exists(tmp_filename):
-                    os.unlink(tmp_filename)
-                    
+
         return []
 def _evaluate_text_quality(text: str, language: str) -> float:
     try:

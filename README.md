@@ -101,7 +101,7 @@ ScanUctenek je open-source aplikace pro automatizované zpracování účtenek a
 
 ## Požadavky
 
-- Python 3.8+
+- Python 3.10+ (ověřeno pro 3.10 v CI a 3.11 v Dockeru; viz připnuté verze v `requirements.txt`)
 - Tesseract OCR s jazykovými balíčky (ces, fra, deu)
 - Knihovny viz `requirements.txt`
 
@@ -114,6 +114,20 @@ Testy jsou ve složce `tests/` a lze je spustit příkazem:
 ```bash
 pytest -v
 ```
+
+---
+
+## Aktualizace závislostí
+
+Verze v `requirements.txt` jsou připnuté (`==`), aby byla instalace
+reprodukovatelná. Při aktualizaci:
+
+1. Změňte verzi vždy jen u jednoho balíčku (nebo jedné související skupiny,
+   např. streamlit + Pillow + pandas + numpy).
+2. Ověřte, že sada jde rozřešit: `pip install --dry-run -r requirements.txt`.
+3. Nainstalujte do čistého virtuálního prostředí a spusťte testy: `pytest -v`.
+4. Ověřte spuštění aplikace: `streamlit run app.py`.
+5. Teprve pak změnu commitněte. Nepřidávejte závislosti bez připnuté verze.
 
 ---
 

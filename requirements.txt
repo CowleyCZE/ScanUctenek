@@ -1,11 +1,39 @@
-streamlit
-pandas
+# Připnuté verze přímých závislostí (audit 26. 12. 2026).
+# Sada vychází z poslední explicitně připnuté verze Streamlitu v historii
+# repozitáře (1.43.2) a kompatibilních verzí ostatních balíčků; vzájemné
+# rozlišení bylo ověřeno pip resolverem pro Python 3.10 (CI) i 3.11
+# (Dockerfile, runtime.txt). Tranzitivní závislosti připnuté nejsou.
+#
+# Aktualizace závislostí:
+# 1. Změňte verzi vždy jen u jednoho balíčku (nebo jedné související skupiny,
+#    např. streamlit + pillow + pandas + numpy) a ověřte, že sada jde
+#    rozřešit:  pip install --dry-run -r requirements.txt
+# 2. Nainstalujte do čistého venv a spusťte testy:  pytest -v
+# 3. Ověřte spuštění aplikace:  streamlit run app.py
+#    (vyžaduje systémový Tesseract OCR, viz README).
+# 4. Teprve pak změnu commitněte; neuvádějte verze bez připnutí (bez ==),
+#    ať je instalace reprodukovatelná.
+
+# Core application
+streamlit==1.43.2
+pandas==2.2.3
+
+# Image processing
 opencv-python-headless==4.11.0.86
-# Sniž verzi Pillow, aby byla kompatibilní se Streamlitem
-pillow
-pytesseract>=0.3.13
+Pillow==11.3.0
+
+# OCR
+pytesseract==0.3.13
+
+# Excel support
 openpyxl==3.1.5
-numpy
+
+# Math/Science
+numpy==2.2.6
+
+# Testing
 pytest==7.4.2
-black>=23.0.0
-flake8>=6.0.0
+
+# Development tools
+black==25.1.0
+flake8==7.1.1
