@@ -34,7 +34,7 @@ openpyxl==3.1.5
 numpy==2.4.6
 
 # Testing
-pytest==7.4.2
+pytest==9.0.3
 
 # Development tools
 black==26.12.0
