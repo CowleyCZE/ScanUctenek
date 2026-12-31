@@ -143,3 +143,29 @@ def test_export_with_only_invalid_receipts_raises(valid_receipt_data):
     valid_receipt_data['date'] = '31.12.2026'
     with pytest.raises(ValueError):
         export_to_excel([valid_receipt_data], {})
+
+
+def test_export_appends_to_existing_workbook(valid_receipt_data):
+    """Nové účtenky se přidají do Excelu z minula za ty stávající."""
+    first = export_to_excel([valid_receipt_data], {}).getvalue()
+
+    second_receipt = dict(valid_receipt_data)
+    second_receipt['merchant'] = 'Druhý Obchod'
+    second_receipt['total'] = 200.0
+    combined = export_to_excel(
+        [second_receipt], {}, existing_workbook=first
+    ).getvalue()
+
+    workbook = openpyxl.load_workbook(__import__('io').BytesIO(combined))
+    sheet = workbook.active
+    # Pohonné hmoty / CZK / Kartou: D12 první, D13 přidaná
+    assert sheet['D12'].value == valid_receipt_data['total']
+    assert sheet['D13'].value == 200.0
+    assert 'Druhý Obchod' in sheet['D13'].comment.text
+
+
+def test_export_invalid_existing_workbook_raises(valid_receipt_data):
+    with pytest.raises(ValueError):
+        export_to_excel(
+            [valid_receipt_data], {}, existing_workbook=b'toto neni excel'
+        )

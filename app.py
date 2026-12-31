@@ -241,6 +241,8 @@ def process_scan_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
         if flash_message:
             st.success(flash_message)
 
+        render_saved_receipts_list()
+
         col1, col2 = st.columns([2, 3])
 
         with col1:
@@ -467,7 +469,8 @@ def process_scan_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                             receipt_data = {
                                 'merchant': merchant, 'date': receipt_date, 'total': total, 'currency': currency,
                                 'category': category, 'payment_method': payment_method,
-                                'purpose': purpose, 'timestamp': datetime.now()
+                                'purpose': purpose, 'timestamp': datetime.now(),
+                                'exported': False,
                             }
                             if save_receipt(receipt_data):
                                 # Hláška musí přežít rerun, jinak účtenka
@@ -539,6 +542,61 @@ def get_filtered_receipts(category: str) -> List[Dict[str, Any]]:
     """
     return [receipt for _index, receipt in get_filtered_receipts_with_index(category)]
 
+
+def receipts_to_export(
+    receipts: List[Dict[str, Any]], include_exported: bool = False
+) -> List[Dict[str, Any]]:
+    """Účtenky, které se mají vložit do Excelu.
+
+    Už exportované se znovu nevkládají, jinak by se při přidávání
+    do souboru z minula zdvojily.
+    """
+    if include_exported:
+        return list(receipts)
+    return [r for r in receipts if not r.get('exported')]
+
+
+def saved_receipt_rows(
+    receipts: List[Dict[str, Any]], category_labels: Dict[str, str]
+) -> List[Dict[str, Any]]:
+    """Řádky seznamu uložených účtenek pro zobrazení v UI."""
+    rows = []
+    for receipt in receipts:
+        receipt_date = receipt.get('date')
+        rows.append(
+            {
+                'Obchodník': receipt.get('merchant', ''),
+                'Datum': (
+                    receipt_date.strftime('%d.%m.%Y')
+                    if hasattr(receipt_date, 'strftime')
+                    else str(receipt_date or '')
+                ),
+                'Částka': float(receipt.get('total', 0.0) or 0.0),
+                'Měna': receipt.get('currency', ''),
+                'Kategorie': category_labels.get(
+                    receipt.get('category'), receipt.get('purpose', '')
+                ),
+                'Účel': receipt.get('purpose', ''),
+                'Export': 'exportováno' if receipt.get('exported') else 'k exportu',
+            }
+        )
+    return rows
+
+
+def render_saved_receipts_list() -> None:
+    """Seznam uložených účtenek (částka a kategorie) pro Sken i Export."""
+    receipts = st.session_state.receipts or []
+    st.subheader(f"Uložené účtenky ({len(receipts)})")
+    if not receipts:
+        st.info("Zatím žádné uložené účtenky. Rozpoznanou účtenku uložte tlačítkem „Uložit účtenku“.")
+        return
+    st.dataframe(
+        saved_receipt_rows(receipts, st.session_state.receipt_categories),
+        use_container_width=True,
+        hide_index=True,
+    )
+
+
 def process_history_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
     """
     Zpracuje záložku s historií účtenek.
@@ -605,64 +663,111 @@ def process_history_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
 def process_export_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
     """
     Zpracuje záložku pro export účtenek.
-    
+
     Args:
         tab: Streamlit tab element
     """
     with tab:
         st.subheader("Export účtenek")
-        
-        filtered_receipts = get_filtered_receipts(st.session_state.selected_category)
 
-        if not filtered_receipts:
-            total_receipts = len(st.session_state.receipts or [])
-            if total_receipts:
-                st.info(
-                    f"V této kategorii nejsou žádné účtenky "
-                    f"(celkem je uloženo {total_receipts}, přepněte "
-                    f"kategorii v postranním panelu)."
-                )
-            else:
-                st.info("Zatím nejsou uložené žádné účtenky.")
+        render_saved_receipts_list()
+
+        receipts = st.session_state.receipts or []
+        if not receipts:
             return
 
-        st.write(
-            f"K exportu: {len(filtered_receipts)} účtenek z kategorie "
-            f"{st.session_state.receipt_categories.get(st.session_state.selected_category, st.session_state.selected_category)}."
+        target = st.radio(
+            "Kam účtenky vložit",
+            options=['new', 'existing'],
+            format_func=lambda x: (
+                "Nový Excel soubor"
+                if x == 'new'
+                else "Přidat do existujícího Excel souboru z minula"
+            ),
+            key='export_target',
         )
 
-        # Export do Excelu
+        existing_bytes = None
+        existing_name = None
+        if target == 'existing':
+            uploaded_excel = st.file_uploader(
+                "Vyberte Excel soubor z předchozího exportu",
+                type=['xlsx'],
+                key='existing_excel_uploader',
+            )
+            if uploaded_excel is not None:
+                existing_bytes = uploaded_excel.getvalue()
+                existing_name = uploaded_excel.name
+                st.info(
+                    f"Nové účtenky se přidají do souboru {existing_name} "
+                    f"za ty, které už v něm jsou."
+                )
+
+        include_exported = st.checkbox(
+            "Zahrnout i již exportované účtenky",
+            value=False,
+            key='export_include_exported',
+            help="Bez zaškrtnutí se vloží jen účtenky, které ještě "
+            "nebyly exportované, aby se v souboru z minula nezdvojily.",
+        )
+        to_export = receipts_to_export(receipts, include_exported)
+        st.write(f"K vložení do Excelu: {len(to_export)} účtenek.")
+
         if st.button("Exportovat do Excelu"):
-            try:
-                column_mapping = {
-                    'date': 'Datum',
-                    'merchant': 'Obchodník',
-                    'total': 'Celková částka',
-                    'payment_method': 'Způsob platby',
-                    'purpose': 'Účel',
-                    'currency': 'Měna'
-                }
-                excel_file = export_to_excel(filtered_receipts, column_mapping)
-                excel_bytes = excel_file.getvalue()
-                if excel_bytes:
-                    # Bajty, ne BytesIO: opakované stažení nesmí
-                    # narazit na vyčerpaný buffer.
-                    st.session_state.excel_file = excel_bytes
-                    st.success("Export byl úspěšně dokončen")
-                else:
+            if target == 'existing' and not existing_bytes:
+                st.error("Nejdřív vyberte existující Excel soubor, nebo zvolte nový Excel soubor.")
+            elif not to_export:
+                st.info(
+                    "Všechny uložené účtenky už byly exportované. "
+                    "Pro opakovaný export zaškrtněte „Zahrnout i již exportované účtenky“."
+                )
+            else:
+                try:
+                    column_mapping = {
+                        'date': 'Datum',
+                        'merchant': 'Obchodník',
+                        'total': 'Celková částka',
+                        'payment_method': 'Způsob platby',
+                        'purpose': 'Účel',
+                        'currency': 'Měna'
+                    }
+                    excel_file = export_to_excel(
+                        to_export,
+                        column_mapping,
+                        existing_workbook=existing_bytes,
+                    )
+                    excel_bytes = excel_file.getvalue()
+                    if excel_bytes:
+                        # Bajty, ne BytesIO: opakované stažení nesmí
+                        # narazit na vyčerpaný buffer.
+                        st.session_state.excel_file = excel_bytes
+                        st.session_state.excel_file_name = (
+                            existing_name
+                            or f"receipts_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+                        )
+                        for receipt in to_export:
+                            receipt['exported'] = True
+                        st.success(
+                            f"Do Excelu bylo vloženo {len(to_export)} účtenek. "
+                            f"Stáhněte si soubor tlačítkem níže."
+                        )
+                    else:
+                        st.session_state.excel_file = None
+                        st.error("Export vytvořil prázdný soubor, nic se nestahuje.")
+                except Exception as e:
+                    logger.error(f"Chyba při exportu do Excelu: {str(e)}")
                     st.session_state.excel_file = None
-                    st.error("Export vytvořil prázdný soubor, nic se nestahuje.")
-            except Exception as e:
-                logger.error(f"Chyba při exportu do Excelu: {str(e)}")
-                st.session_state.excel_file = None
-                st.error(f"Chyba při exportu do Excelu: {e}")
+                    st.error(f"Chyba při exportu do Excelu: {e}")
 
         # Stažení souboru
         if st.session_state.excel_file:
             st.download_button(
                 label="Stáhnout Excel soubor",
                 data=st.session_state.excel_file,
-                file_name=f"receipts_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+                file_name=st.session_state.get(
+                    'excel_file_name',
+                    f"receipts_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+                ),
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             )
 

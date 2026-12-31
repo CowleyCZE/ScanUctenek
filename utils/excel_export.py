@@ -85,14 +85,22 @@ def safe_path_join(*paths: str) -> str:
     """
     return os.path.abspath(os.path.join(*paths))
 
-def export_to_excel(receipts: List[Dict[str, Any]], column_mapping: Dict[str, str], template_path: Optional[str] = None) -> BytesIO:
+def export_to_excel(
+    receipts: List[Dict[str, Any]],
+    column_mapping: Dict[str, str],
+    template_path: Optional[str] = None,
+    existing_workbook: Optional[bytes] = None,
+) -> BytesIO:
     """
     Exportuje účtenky do Excel souboru.
-    
+
     Args:
         receipts: Seznam účtenek k exportu
         column_mapping: Mapování sloupců
         template_path: Volitelná cesta k šabloně
+        existing_workbook: Bajty existujícího .xlsx (např. exportu
+            z minula). Nové účtenky se přidají do volných buněk
+            za ty, které už v souboru jsou.
         
     Returns:
         BytesIO objekt s Excel souborem
@@ -119,7 +127,16 @@ def export_to_excel(receipts: List[Dict[str, Any]], column_mapping: Dict[str, st
             )
             
         # Vytvoření nebo načtení workbooku
-        if template_path and os.path.exists(template_path):
+        if existing_workbook:
+            try:
+                workbook = openpyxl.load_workbook(BytesIO(existing_workbook))
+            except Exception as e:
+                logger.error(f"Chyba při načítání existujícího Excelu: {e}")
+                raise ValueError(
+                    "Vybraný soubor se nepodařilo otevřít jako Excel (.xlsx). "
+                    "Vyberte prosím soubor z předchozího exportu."
+                ) from e
+        elif template_path and os.path.exists(template_path):
             try:
                 workbook = openpyxl.load_workbook(template_path)
             except Exception as e:
