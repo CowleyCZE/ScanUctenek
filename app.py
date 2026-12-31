@@ -14,6 +14,8 @@ from typing import Dict, List, Any, Optional, Tuple, Union
 from utils.exceptions import OcrError
 from utils.ocr_utils import perform_ocr, preprocess_image
 from utils.ocr_utils import auto_ocr_optimize
+from utils.ocr_space import fallback_enabled as ocr_space_fallback_enabled
+from utils.ocr_space import is_configured as ocr_space_is_configured
 from utils.receipt_parser import extract_receipt_info, detect_language
 from utils.excel_export import export_to_excel
 from localization.translations import get_text
@@ -37,7 +39,9 @@ def initialize_session_state() -> None:
     Inicializuje proměnné session state.
     """
     if 'ocr_provider' not in st.session_state:
-        st.session_state.ocr_provider = 'tesseract'
+        st.session_state.ocr_provider = os.environ.get('OCR_PROVIDER', 'tesseract')
+    if 'ocr_space_fallback' not in st.session_state:
+        st.session_state.ocr_space_fallback = ocr_space_fallback_enabled()
     if 'selected_category' not in st.session_state:
         st.session_state.selected_category = 'other'
     if 'receipts' not in st.session_state:
@@ -138,18 +142,40 @@ def process_receipt_image(image: Image.Image) -> Tuple[str, Dict[str, Any]]:
         initial_lang = lang_map.get(override, 'ces')
         if initial_lang == 'fra':
             os.environ['OCR_PROFILE'] = 'dotmatrix'
-        extracted_text, structured_data = perform_ocr(processed_image, initial_lang)
-        
+        # Poskytovatel z Nastavení; výchozí lokální Tesseract. OCR.space
+        # dostane původní obrázek, Tesseract předzpracovaný.
+        try:
+            ocr_provider = st.session_state.get('ocr_provider', 'tesseract')
+            cloud_fallback = bool(st.session_state.get('ocr_space_fallback', False))
+        except Exception:
+            ocr_provider = 'tesseract'
+            cloud_fallback = False
+        extracted_text, structured_data = perform_ocr(
+            processed_image,
+            initial_lang,
+            ocr_provider=ocr_provider,
+            original_image=image,
+            cloud_fallback=cloud_fallback,
+        )
+
         # Detekce jazyka z extrahovaného textu
         detected_language = detect_language(extracted_text)
         lang_code = APP_CONFIG['ocr_language_codes'].get(detected_language, 'ces')
         # Nastavení profilu pro francouzské účtenky (jehličkový/termo tisk)
         if lang_code == 'fra':
             os.environ['OCR_PROFILE'] = 'dotmatrix'
-        
-        # Pokud je override auto a byl detekován jiný jazyk, provedeme OCR znovu
-        if override == 'auto' and lang_code != initial_lang:
-            extracted_text, structured_data = perform_ocr(processed_image, lang_code)
+
+        # Pokud je override auto a byl detekován jiný jazyk, provedeme OCR
+        # znovu. Cloudový výsledek nepřepisujeme ani neplatíme dvakrát.
+        used_provider = (structured_data.get('metadata') or {}).get('provider')
+        if override == 'auto' and lang_code != initial_lang and used_provider != 'ocr.space':
+            extracted_text, structured_data = perform_ocr(
+                processed_image,
+                lang_code,
+                ocr_provider=ocr_provider,
+                original_image=image,
+                cloud_fallback=cloud_fallback,
+            )
         
         return extracted_text, structured_data
         
@@ -336,9 +362,11 @@ def process_scan_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                     analysis = st.session_state.analysis_results[current_idx]
                     extracted_text = analysis['text']
                     receipt_info = analysis['info']
+                    saved_ocr_metadata = analysis.get('ocr_metadata') or {}
                 else:
                     extracted_text = None
                     receipt_info = None
+                    saved_ocr_metadata = {}
                 
                 # Tlačítko pro analýzu
                 if st.button("🔍 Analyzovat vybranou účtenku", type="primary"):
@@ -358,11 +386,17 @@ def process_scan_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                             lang_map_rev = {'ces': 'cs', 'fra': 'fr', 'deu': 'de'}
                             os.environ['OCR_LANG_OVERRIDE'] = lang_map_rev.get(used.get('lang','ces'), os.environ.get('OCR_LANG_OVERRIDE','auto'))
                         
-                        extracted_text, _ = process_receipt_image(image)
-                        
-                        # Auto OCR optimalizace
+                        try:
+                            extracted_text, ocr_data = process_receipt_image(image)
+                        except OcrError as exc:
+                            st.error(str(exc))
+                            return
+                        ocr_metadata = ocr_data.get('metadata') or {}
+
+                        # Auto OCR optimalizace (jen lokální; cloudový
+                        # výsledek nepřepisujeme horším lokálním pokusem)
                         auto_enabled = os.environ.get('OCR_MULTIPASS', '0') in ['1', 'true', 'yes']
-                        if auto_enabled:
+                        if auto_enabled and ocr_metadata.get('provider') != 'ocr.space':
                             override = os.environ.get('OCR_LANG_OVERRIDE', 'auto')
                             lang_map = {'cs': 'ces', 'fr': 'fra', 'de': 'deu'}
                             init_lang = lang_map.get(override, 'ces')
@@ -385,11 +419,16 @@ def process_scan_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                             # Uložit výsledky analýzy
                             st.session_state.analysis_results[current_idx] = {
                                 'text': extracted_text,
-                                'info': receipt_info
+                                'info': receipt_info,
+                                'ocr_metadata': ocr_metadata
                             }
                             st.rerun()
                         else:
-                            st.warning("Nepodařilo se extrahovat žádný text. Zkuste účtenku otočit nebo použít jiný obrázek.")
+                            fallback_error = ocr_metadata.get('fallback_error')
+                            if fallback_error:
+                                st.warning(f"Nepodařilo se extrahovat žádný text. Záloha OCR.space: {fallback_error}")
+                            else:
+                                st.warning("Nepodařilo se extrahovat žádný text. Zkuste účtenku otočit nebo použít jiný obrázek.")
                 
                 # Zobrazení výsledků analýzy
                 if extracted_text and receipt_info:
@@ -400,7 +439,8 @@ def process_scan_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                         if 'ocr_params' in st.session_state:
                             rev = {'ces':'cs','fra':'fr','deu':'de'}
                             used_lang = rev.get(st.session_state.ocr_params.get('lang', used_lang), used_lang)
-                        st.caption(f"Použité OCR: PSM={os.environ.get('OCR_PSM','')}, scale={os.environ.get('OCR_SCALE','')}, lang={used_lang}")
+                        provider = saved_ocr_metadata.get('provider', 'tesseract')
+                        st.caption(f"Použité OCR: {provider}, PSM={os.environ.get('OCR_PSM','')}, scale={os.environ.get('OCR_SCALE','')}, lang={used_lang}")
                     
                     with st.form(f"receipt_form_{current_idx}"):
                         merchant = st.text_input("Obchodník", value=receipt_info.get('merchant', ''))
@@ -574,16 +614,41 @@ def process_settings_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
         lang_override = st.selectbox("OCR jazyk", options=['auto', 'cs', 'fr', 'de'], index=0)
         os.environ['OCR_LANG_OVERRIDE'] = lang_override
         
-        # Nastavení OCR
+        # Nastavení OCR. Výchozí Tesseract běží lokálně; OCR.space je
+        # externí služba a obrázek účtenky se při jejím použití odešle
+        # na její servery, proto je jen na výslovnou volbu uživatele.
+        provider_options = ['tesseract', 'ocr.space']
+        current_provider = st.session_state.ocr_provider
         ocr_provider = st.radio(
             "OCR poskytovatel",
-            ['tesseract', 'google'],
+            provider_options,
+            index=provider_options.index(current_provider) if current_provider in provider_options else 0,
+            format_func=lambda x: 'Tesseract (lokálně)' if x == 'tesseract' else 'OCR.space (cloud)',
             horizontal=True
         )
-        
+
         if ocr_provider != st.session_state.ocr_provider:
             st.session_state.ocr_provider = ocr_provider
             st.rerun()
+
+        ocr_space_fallback = st.checkbox(
+            "Při selhání Tesseractu zkusit OCR.space (záloha)",
+            value=bool(st.session_state.get('ocr_space_fallback', False)),
+            help="Obrázek účtenky se v takovém případě odešle na servery "
+                 "OCR.space. Vyžaduje proměnnou prostředí OCR_SPACE_API_KEY."
+        )
+        if ocr_space_fallback != st.session_state.get('ocr_space_fallback', False):
+            # Jen pro tuto session, ne globálně přes prostředí procesu.
+            st.session_state.ocr_space_fallback = ocr_space_fallback
+            st.rerun()
+        if ocr_provider == 'ocr.space' or ocr_space_fallback:
+            if ocr_space_is_configured():
+                st.info("OCR.space: API klíč je nastavený v prostředí. "
+                        "Obrázky účtenek se budou odesílat na ocr.space.")
+            else:
+                st.warning("OCR.space: chybí proměnná prostředí "
+                           "OCR_SPACE_API_KEY. Bezplatný klíč získáte na "
+                           "https://ocr.space/ocrapi/freekey")
 
         tesseract_cmd_input = st.text_input("Cesta k Tesseract OCR", value=st.session_state.tesseract_cmd)
         if tesseract_cmd_input != st.session_state.tesseract_cmd:

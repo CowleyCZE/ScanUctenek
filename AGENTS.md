@@ -20,9 +20,12 @@ pytest -q                         # testy včetně syntetických účtenek
 
 - Závislosti OCR: Tesseract musí být nainstalovaný v systému, Python
   balíčky samy nestačí. Verze v `requirements.txt` jsou připnuté.
-- Soukromí: nahrané obrázky jen v paměti session, OCR lokálně, dočasné
-  soubory jen přes `utils/temp_files.temporary_file`. Detail:
-  `docs/SOUKROMI-A-SOUBORY.md`.
+- Soukromí: nahrané obrázky jen v paměti session, OCR ve výchozím
+  stavu lokálně, dočasné soubory jen přes
+  `utils/temp_files.temporary_file`. Jediná externí výjimka je opt-in
+  záloha OCR.space (`utils/ocr_space.py`, `OCR_SPACE_FALLBACK=1` +
+  `OCR_SPACE_API_KEY`); bez výslovného zapnutí se nic neodesílá.
+  Detail: `docs/SOUKROMI-A-SOUBORY.md`, `docs/OCR-SPACE.md`.
 - Testovací data: jen syntetické účtenky
   (`tests/fixtures/synthetic_receipts.json`), nikdy skutečné účtenky
   s osobními údaji. Přesnost parseru se měří v

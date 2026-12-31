@@ -27,8 +27,12 @@ MANIFEST
 venv/
 env/
 ENV/
-# .env
 .venv
+
+# Tajemství a lokální konfigurace (API klíče nikdy do repozitáře)
+.env
+.env.*
+!.env.example
 
 # Testy a pokrytí
 .coverage

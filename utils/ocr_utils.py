@@ -226,15 +226,14 @@ def preprocess_variants(image: Union[np.ndarray, Image.Image]) -> List[np.ndarra
     except Exception:
         return [preprocess_image(image)]
 
-def perform_ocr(image: Union[np.ndarray, Image.Image], language: str = 'ces', ocr_provider: str = 'tesseract') -> Tuple[str, Dict[str, Any]]:
+def _perform_tesseract_ocr(image: Union[np.ndarray, Image.Image], language: str = 'ces') -> Tuple[str, Dict[str, Any]]:
     """
-    Provede OCR na zadaném obrázku pomocí Tesseractu.
-    
+    Provede lokální OCR na zadaném obrázku pomocí Tesseractu.
+
     Args:
         image: Vstupní obrázek (numpy array nebo PIL Image)
         language: Jazyk pro OCR
-        ocr_provider: OCR engine (pouze tesseract je podporován)
-        
+
     Returns:
         Tuple obsahující (extrahovaný_text, strukturovaná_data)
     """
@@ -335,6 +334,7 @@ def perform_ocr(image: Union[np.ndarray, Image.Image], language: str = 'ces', oc
                 'total': 0.0,
                 'items': [],
                 'metadata': {
+                    'provider': 'tesseract',
                     'language': language,
                     'confidence': mean_confidence,
                     'processing_time': None
@@ -390,6 +390,137 @@ def perform_ocr(image: Union[np.ndarray, Image.Image], language: str = 'ces', oc
             
     except Exception as e:
         raise OcrError(f"OCR chyba: {str(e)}")
+
+def _normalize_provider(ocr_provider: str) -> str:
+    provider = (ocr_provider or 'tesseract').strip().lower().replace('_', '-')
+    if provider in ('ocr.space', 'ocrspace', 'ocr-space'):
+        return 'ocr.space'
+    if provider == 'tesseract':
+        return 'tesseract'
+    raise OcrError(
+        f"Nepodporovaný OCR poskytovatel: {ocr_provider!r}. "
+        "Podporovaní jsou 'tesseract' a 'ocr.space'."
+    )
+
+
+def _cloud_structured_data(language: str, result: Any, fallback_reason: Optional[str] = None) -> Dict[str, Any]:
+    metadata: Dict[str, Any] = {
+        'provider': 'ocr.space',
+        'language': language,
+        'confidence': None,
+        'processing_time': result.processing_time_ms,
+        'ocr_engine': result.engine,
+        'ocr_exit_code': result.exit_code,
+        'from_cache': result.from_cache,
+    }
+    if fallback_reason:
+        metadata['fallback_from'] = 'tesseract'
+        metadata['fallback_reason'] = fallback_reason
+    return {
+        'merchant': '',
+        'date': None,
+        'total': 0.0,
+        'items': [],
+        'metadata': metadata,
+    }
+
+
+def perform_ocr(
+    image: Union[np.ndarray, Image.Image],
+    language: str = 'ces',
+    ocr_provider: str = 'tesseract',
+    original_image: Optional[Union[np.ndarray, Image.Image]] = None,
+    allow_cloud_fallback: bool = True,
+    cloud_fallback: Optional[bool] = None,
+) -> Tuple[str, Dict[str, Any]]:
+    """
+    Provede OCR zvoleným poskytovatelem.
+
+    Výchozí je lokální Tesseract. OCR.space se použije jen tehdy, když ho
+    uživatel výslovně zvolí (``ocr_provider='ocr.space'``), nebo jako
+    záloha při selhání Tesseractu, pokud je zapnuté
+    ``OCR_SPACE_FALLBACK=1`` a nastavený ``OCR_SPACE_API_KEY``. Obrázek
+    účtenky se v takovém případě odesílá na servery OCR.space, proto je
+    fallback ve výchozím stavu vypnutý.
+
+    Args:
+        image: Obrázek pro Tesseract (typicky už předzpracovaný).
+        language: Jazyk OCR (ces/fra/deu).
+        ocr_provider: 'tesseract' nebo 'ocr.space'.
+        original_image: Původní (nepředzpracovaný) obrázek pro cloudové
+            OCR; když chybí, použije se ``image``.
+        allow_cloud_fallback: False zakáže zálohu i při zapnutém env
+            (používá auto-optimalizace, aby neplýtvala limitem API).
+        cloud_fallback: Výslovné zapnutí/vypnutí zálohy pro toto volání
+            (např. z UI session); None = řídit se OCR_SPACE_FALLBACK.
+
+    Returns:
+        Tuple obsahující (extrahovaný_text, strukturovaná_data);
+        poskytovatel je v ``strukturovaná_data['metadata']['provider']``.
+    """
+    provider = _normalize_provider(ocr_provider)
+    if image is None and original_image is None:
+        return "", {}
+
+    # Import až tady: lokální cesta nesmí záviset na cloudovém modulu.
+    from utils.ocr_space import fallback_enabled, perform_ocr_space
+
+    fallback_on = fallback_enabled() if cloud_fallback is None else bool(cloud_fallback)
+
+    if provider == 'ocr.space':
+        result = perform_ocr_space(
+            original_image if original_image is not None else image,
+            language=language,
+        )
+        return result.text, _cloud_structured_data(language, result)
+
+    fallback_reason = None
+    try:
+        text, structured_data = _perform_tesseract_ocr(image, language=language)
+    except OcrError:
+        if not (allow_cloud_fallback and fallback_on and original_image is not None):
+            raise
+        text, structured_data = "", {}
+        fallback_reason = 'tesseract_error'
+
+    if text.strip() and fallback_reason is None:
+        # Volitelně i při nízké jistotě lokálního OCR (výchozí 0 = nikdy).
+        try:
+            min_confidence = float(os.environ.get('OCR_SPACE_FALLBACK_MIN_CONFIDENCE', '0') or 0)
+        except ValueError:
+            min_confidence = 0.0
+        confidence = (structured_data.get('metadata') or {}).get('confidence')
+        if not (min_confidence > 0 and confidence is not None and confidence < min_confidence):
+            return text, structured_data
+        fallback_reason = 'low_confidence'
+    elif fallback_reason is None:
+        fallback_reason = 'empty_text'
+
+    if not allow_cloud_fallback or not fallback_on:
+        return text, structured_data
+
+    try:
+        result = perform_ocr_space(
+            original_image if original_image is not None else image,
+            language=language,
+        )
+    except OcrError as exc:
+        # Záloha nesmí shodit workflow: vrátíme výsledek Tesseractu
+        # a důvod selhání zálohy necháme v metadatech.
+        logger.warning("OCR.space fallback selhal: %s", exc)
+        if not structured_data:
+            structured_data = {
+                'merchant': '', 'date': None, 'total': 0.0, 'items': [],
+                'metadata': {'provider': 'tesseract', 'language': language},
+            }
+        structured_data.setdefault('metadata', {})['fallback_error'] = str(exc)
+        return text, structured_data
+
+    if result.text.strip():
+        logger.info("OCR.space fallback použit (důvod: %s)", fallback_reason)
+        return result.text, _cloud_structured_data(language, result, fallback_reason)
+    return text, structured_data
+
 
 def extract_text_blocks(image: np.ndarray, language: str = 'ces') -> List[Dict[str, Any]]:
     """
@@ -533,7 +664,9 @@ def auto_ocr_optimize(image: Union[np.ndarray, Image.Image], initial_lang: str, 
                             os.environ['OCR_PSM'] = str(psm)
                             os.environ['OCR_SCALE'] = str(scale)
                             os.environ['OCR_OEM'] = str(oem)
-                            text, _ = perform_ocr(processed, lang)
+                            # Auto-optimalizace zkouší mnoho variant;
+                            # cloudová záloha by plýtvala limitem API.
+                            text, _ = perform_ocr(processed, lang, allow_cloud_fallback=False)
                             score = _evaluate_text_quality(text, lang)
                             logger.debug(f"AutoOCR: variant={v_idx}, lang={lang}, psm={psm}, scale={scale}, oem={oem}, score={score:.3f}")
                             if score > best_score:
