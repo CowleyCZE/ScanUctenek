@@ -5,7 +5,7 @@ Exports receipts to Excel file with metadata as comments
 
 import pandas as pd
 from io import BytesIO
-from datetime import datetime
+from datetime import date, datetime
 import openpyxl
 from openpyxl.utils import get_column_letter
 from openpyxl.comments import Comment
@@ -41,8 +41,10 @@ def validate_receipt(receipt: Dict[str, Any]) -> bool:
             logger.error("Obchodník musí být text")
             return False
             
-        if not isinstance(receipt['date'], datetime):
-            logger.error("Datum musí být datetime objekt")
+        # Streamlit st.date_input vrací datetime.date, parser datetime;
+        # obojí je platné datum účtenky.
+        if not isinstance(receipt['date'], date):
+            logger.error("Datum musí být date nebo datetime objekt")
             return False
             
         if not isinstance(receipt['total'], (int, float)):
@@ -94,23 +96,27 @@ def export_to_excel(receipts: List[Dict[str, Any]], column_mapping: Dict[str, st
         
     Returns:
         BytesIO objekt s Excel souborem
+
+    Raises:
+        ValueError: Když není co exportovat. Dřív se vracel prázdný
+            BytesIO, který UI vyhodnotilo jako úspěch a uživatel si
+            stáhl prázdný soubor.
     """
-    import streamlit as st
-    
     # Inicializace výstupního bufferu
     output = BytesIO()
-    
+
     try:
         # Validace vstupních dat
         if not receipts:
-            logger.warning("Žádné účtenky k exportu")
-            return output
-            
+            raise ValueError("Žádné účtenky k exportu")
+
         # Validace každé účtenky
         valid_receipts = [r for r in receipts if validate_receipt(r)]
         if not valid_receipts:
-            logger.error("Žádné validní účtenky k exportu")
-            return output
+            raise ValueError(
+                "Žádná z účtenek nemá platná data pro export "
+                "(zkontrolujte datum, částku, měnu, platbu a účel)"
+            )
             
         # Vytvoření nebo načtení workbooku
         if template_path and os.path.exists(template_path):
@@ -140,8 +146,10 @@ def export_to_excel(receipts: List[Dict[str, Any]], column_mapping: Dict[str, st
             sheet['A20'] = 'Mýtné'
             sheet['A27'] = 'Ubytování'
             sheet['A32'] = 'Ostatní'
+            sheet['A40'] = 'Stravování'
             
         # Zpracování každé účtenky
+        written = 0
         for receipt in valid_receipts:
             try:
                 # Získání rozsahu buněk
@@ -172,11 +180,18 @@ def export_to_excel(receipts: List[Dict[str, Any]], column_mapping: Dict[str, st
                 )
                 comment = Comment(comment_text, "Detaily účtenky")
                 sheet[cell].comment = comment
+                written += 1
                 
             except Exception as e:
                 logger.error(f"Chyba při zpracování účtenky: {str(e)}")
                 continue
                 
+        if written == 0:
+            raise ValueError(
+                "Do tabulky se nepodařilo zapsat žádnou účtenku "
+                "(rozsahy buněk pro zvolené účely jsou plné)"
+            )
+
         # Uložení workbooku
         workbook.save(output)
         output.seek(0)

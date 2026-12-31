@@ -5,7 +5,7 @@ Tento modul obsahuje hlavní logiku Streamlit aplikace pro skenování a zpracov
 
 import streamlit as st
 
-from datetime import datetime
+from datetime import datetime, time as datetime_time
 from PIL import Image
 import cv2
 import numpy as np
@@ -236,7 +236,11 @@ def process_scan_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
     """
     with tab:
         st.subheader("Skenování účtenky")
-        
+
+        flash_message = st.session_state.pop('flash_message', None)
+        if flash_message:
+            st.success(flash_message)
+
         col1, col2 = st.columns([2, 3])
 
         with col1:
@@ -452,13 +456,33 @@ def process_scan_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                         purpose = st.selectbox("Účel", options=['Pohonné hmoty', 'Mýtné', 'Ubytování', 'Stravování', 'Ostatní'], index=0)
                         
                         if st.form_submit_button("Uložit účtenku"):
+                            # st.date_input vrací datetime.date; ukládáme
+                            # datetime, ať datum sedí i exportu do Excelu.
+                            receipt_date = (
+                                date
+                                if isinstance(date, datetime)
+                                else datetime.combine(date, datetime_time.min)
+                            )
+                            category = purpose_to_category(purpose)
                             receipt_data = {
-                                'merchant': merchant, 'date': date, 'total': total, 'currency': currency,
-                                'category': st.session_state.selected_category, 'payment_method': payment_method,
+                                'merchant': merchant, 'date': receipt_date, 'total': total, 'currency': currency,
+                                'category': category, 'payment_method': payment_method,
                                 'purpose': purpose, 'timestamp': datetime.now()
                             }
                             if save_receipt(receipt_data):
-                                st.success("Účtenka byla úspěšně uložena.")
+                                # Hláška musí přežít rerun, jinak účtenka
+                                # zdánlivě zmizí bez potvrzení uložení.
+                                st.session_state.flash_message = (
+                                    f"Účtenka byla uložena do kategorie "
+                                    f"{st.session_state.receipt_categories.get(category, category)}. "
+                                    f"Najdete ji v záložkách Historie a Export "
+                                    f"(celkem uloženo: {len(st.session_state.receipts)})."
+                                )
+                                # Historie/Export filtrují podle kategorie
+                                # v panelu, přepneme ji na kategorii účtenky.
+                                st.session_state.selected_category = category
+                                # Starý export už neodpovídá uloženým datům.
+                                st.session_state.excel_file = None
                                 # Smazat pouze výsledek analýzy, ne obrázek
                                 if current_idx in st.session_state.analysis_results:
                                     del st.session_state.analysis_results[current_idx]
@@ -471,22 +495,49 @@ def process_scan_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                 elif current_idx not in st.session_state.analysis_results:
                     st.info("Klikněte na tlačítko 'Analyzovat vybranou účtenku' pro spuštění OCR analýzy.")
 
-def get_filtered_receipts(category: str) -> List[Dict[str, Any]]:
+PURPOSE_TO_CATEGORY = {
+    'Pohonné hmoty': 'fuel',
+    'Mýtné': 'toll',
+    'Ubytování': 'accommodation',
+    'Stravování': 'food',
+    'Ostatní': 'other',
+}
+
+
+def purpose_to_category(purpose: str) -> str:
+    """Kategorie účtenky podle účelu zvoleného ve formuláři.
+
+    Dřív se ukládala kategorie vybraná v postranním panelu, takže
+    účtenka mohla skončit v jiné kategorii, než odpovídá jejímu účelu,
+    a v Historii/Exportu pak nebyla vidět.
     """
-    Filtruje účtenky podle kategorie.
-    
-    Args:
-        category: Kategorie pro filtrování
-        
-    Returns:
-        Seznam filtrovaných účtenek
-    """
+    return PURPOSE_TO_CATEGORY.get(purpose, 'other')
+
+
+def get_filtered_receipts_with_index(
+    category: str,
+) -> List[Tuple[int, Dict[str, Any]]]:
+    """Účtenky kategorie včetně původního indexu v session seznamu."""
     if not st.session_state.receipts:
         return []
     return [
-        r for r in st.session_state.receipts 
-        if r.get('category') == category
+        (index, receipt)
+        for index, receipt in enumerate(st.session_state.receipts)
+        if receipt.get('category') == category
     ]
+
+
+def get_filtered_receipts(category: str) -> List[Dict[str, Any]]:
+    """
+    Filtruje účtenky podle kategorie.
+
+    Args:
+        category: Kategorie pro filtrování
+
+    Returns:
+        Seznam filtrovaných účtenek
+    """
+    return [receipt for _index, receipt in get_filtered_receipts_with_index(category)]
 
 def process_history_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
     """
@@ -498,14 +549,17 @@ def process_history_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
     with tab:
         st.subheader("Historie účtenek")
         
-        filtered_receipts = get_filtered_receipts(st.session_state.selected_category)
-        
+        filtered_receipts = get_filtered_receipts_with_index(
+            st.session_state.selected_category
+        )
+
         if not filtered_receipts:
             st.info("V této kategorii nejsou žádné účtenky.")
             return
-            
-        # Zobrazení účtenek
-        for i, receipt in enumerate(filtered_receipts):
+
+        # Zobrazení účtenek; i je původní index v celém seznamu,
+        # jinak by smazání trefilo jinou účtenku.
+        for i, receipt in filtered_receipts:
             with st.expander(
                 f"{receipt.get('merchant', 'Neznámý obchod')} - "
                 f"{receipt.get('date', 'Neznámé datum')}"
@@ -537,6 +591,7 @@ def process_history_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                 if st.button("Ano, smazat"):
                     if delete_receipt(receipt_index):
                         st.success("Účtenka byla smazána")
+                        st.session_state.excel_file = None
                         del st.session_state.receipt_to_delete
                         st.rerun()
                     else:
@@ -558,11 +613,24 @@ def process_export_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
         st.subheader("Export účtenek")
         
         filtered_receipts = get_filtered_receipts(st.session_state.selected_category)
-        
+
         if not filtered_receipts:
-            st.info("V této kategorii nejsou žádné účtenky.")
+            total_receipts = len(st.session_state.receipts or [])
+            if total_receipts:
+                st.info(
+                    f"V této kategorii nejsou žádné účtenky "
+                    f"(celkem je uloženo {total_receipts}, přepněte "
+                    f"kategorii v postranním panelu)."
+                )
+            else:
+                st.info("Zatím nejsou uložené žádné účtenky.")
             return
-            
+
+        st.write(
+            f"K exportu: {len(filtered_receipts)} účtenek z kategorie "
+            f"{st.session_state.receipt_categories.get(st.session_state.selected_category, st.session_state.selected_category)}."
+        )
+
         # Export do Excelu
         if st.button("Exportovat do Excelu"):
             try:
@@ -575,15 +643,20 @@ def process_export_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                     'currency': 'Měna'
                 }
                 excel_file = export_to_excel(filtered_receipts, column_mapping)
-                if excel_file:
-                    st.session_state.excel_file = excel_file
+                excel_bytes = excel_file.getvalue()
+                if excel_bytes:
+                    # Bajty, ne BytesIO: opakované stažení nesmí
+                    # narazit na vyčerpaný buffer.
+                    st.session_state.excel_file = excel_bytes
                     st.success("Export byl úspěšně dokončen")
                 else:
-                    st.error("Chyba při exportu do Excelu")
+                    st.session_state.excel_file = None
+                    st.error("Export vytvořil prázdný soubor, nic se nestahuje.")
             except Exception as e:
                 logger.error(f"Chyba při exportu do Excelu: {str(e)}")
-                st.error("Chyba při exportu do Excelu")
-                
+                st.session_state.excel_file = None
+                st.error(f"Chyba při exportu do Excelu: {e}")
+
         # Stažení souboru
         if st.session_state.excel_file:
             st.download_button(
@@ -757,11 +830,15 @@ def main():
         # Načtení všech kategorií
         all_categories = list(st.session_state.receipt_categories.keys())
 
+        # Bez key: index řídí selected_category, takže uložení účtenky
+        # může kategorii přepnout programově (stav widgetu s key by
+        # po jeho vytvoření v témže běhu měnit nešel).
+        selected = st.session_state.selected_category
         category = st.radio(
             "Vyberte kategorii účtenky",
             options=all_categories,
+            index=all_categories.index(selected) if selected in all_categories else 0,
             format_func=lambda x: st.session_state.receipt_categories.get(x, x),
-            key='category_radio'
         )
         
         if category != st.session_state.selected_category:

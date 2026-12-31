@@ -72,3 +72,27 @@ def test_delete_receipt_invalid_index(mock_session_state):
     assert success_negative is False
     # The list should not have changed
     assert len(mock_session_state.receipts) == 1
+
+
+def test_purpose_to_category():
+    from app import purpose_to_category
+
+    assert purpose_to_category('Pohonné hmoty') == 'fuel'
+    assert purpose_to_category('Mýtné') == 'toll'
+    assert purpose_to_category('Ubytování') == 'accommodation'
+    assert purpose_to_category('Stravování') == 'food'
+    assert purpose_to_category('Ostatní') == 'other'
+    assert purpose_to_category('neznámý účel') == 'other'
+
+
+def test_filtered_receipts_keep_original_index(mock_session_state):
+    """Mazání z Historie musí trefit původní index, ne filtrovaný."""
+    from app import get_filtered_receipts_with_index
+
+    mock_session_state.receipts = [
+        {'merchant': 'A', 'category': 'fuel'},
+        {'merchant': 'B', 'category': 'food'},
+        {'merchant': 'C', 'category': 'fuel'},
+    ]
+    filtered = get_filtered_receipts_with_index('fuel')
+    assert [(index, r['merchant']) for index, r in filtered] == [(0, 'A'), (2, 'C')]

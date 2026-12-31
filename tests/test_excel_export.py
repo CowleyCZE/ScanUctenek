@@ -115,3 +115,31 @@ def test_export_to_excel_ubytovani_is_mapped(valid_receipt_data):
 
     # Očekávaná startovní buňka pro Ubytování/EUR/Kartou je B27
     assert sheet['B27'].value == receipt['total']
+
+
+def test_validate_and_export_accepts_plain_date(valid_receipt_data):
+    """Regrese: st.date_input vrací datetime.date, ne datetime.
+
+    Účtenka uložená z UI proto dřív neprošla validací a export
+    vrátil prázdný soubor.
+    """
+    from datetime import date
+
+    valid_receipt_data['date'] = date(2026, 12, 31)
+    assert validate_receipt(valid_receipt_data) is True
+
+    excel_bytes = export_to_excel([valid_receipt_data], {})
+    assert len(excel_bytes.getvalue()) > 0
+    workbook = openpyxl.load_workbook(excel_bytes)
+    assert workbook.active['D12'].value == valid_receipt_data['total']
+
+
+def test_export_without_receipts_raises():
+    with pytest.raises(ValueError):
+        export_to_excel([], {})
+
+
+def test_export_with_only_invalid_receipts_raises(valid_receipt_data):
+    valid_receipt_data['date'] = '31.12.2026'
+    with pytest.raises(ValueError):
+        export_to_excel([valid_receipt_data], {})
