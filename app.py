@@ -15,6 +15,13 @@ from utils.exceptions import OcrError
 from utils.ocr_utils import perform_ocr, preprocess_image
 from utils.ocr_utils import auto_ocr_optimize
 from utils.receipt_parser import extract_receipt_info, detect_language
+from utils.veryfi_client import (
+    FREE_MONTHLY_LIMIT,
+    VeryfiError,
+    is_configured as veryfi_is_configured,
+    monthly_usage as veryfi_monthly_usage,
+    process_receipt_bytes as veryfi_process_receipt_bytes,
+)
 from utils.excel_export import export_to_excel
 from localization.translations import get_text
 from utils.word_lists import (
@@ -340,8 +347,56 @@ def process_scan_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                     extracted_text = None
                     receipt_info = None
                 
+                # Volba OCR enginu: výchozí lokální Tesseract, Veryfi je
+                # volitelný cloud a vyžaduje souhlas pro každé odeslání.
+                engine = st.radio(
+                    "OCR engine",
+                    ["tesseract", "veryfi"],
+                    format_func=lambda value: (
+                        "Tesseract (lokálně)" if value == "tesseract"
+                        else "Veryfi (cloud, volitelné)"),
+                    horizontal=True,
+                    key=f"ocr_engine_{current_idx}",
+                )
+                if st.session_state.get("veryfi_error"):
+                    st.error(st.session_state.pop("veryfi_error"))
+                    st.info(
+                        "Účtenka nebyla zpracována. Můžete přepnout engine "
+                        "na Tesseract a analyzovat lokálně.")
+                veryfi_consent = False
+                veryfi_ready = True
+                veryfi_consent_nonce = st.session_state.get(
+                    "veryfi_consent_nonce", 0)
+                if engine == "veryfi":
+                    st.warning(
+                        "⚠️ Veryfi je cloudová služba: obrázek této účtenky "
+                        "odejde z tohoto počítače do Veryfi (USA). Odesílá se "
+                        "s auto_delete=true, takže se dokument po extrakci "
+                        "smaže; Veryfi ale může odeslaná data používat "
+                        "k trénování vlastních modelů. Citlivé účtenky "
+                        "zpracujte lokálně Tesseractem.")
+                    if not veryfi_is_configured():
+                        veryfi_ready = False
+                        st.info(
+                            "Veryfi není nastavené: chybí klíče v lokálním "
+                            ".env (viz .env.example a README). Do té doby "
+                            "použijte Tesseract.")
+                    else:
+                        st.caption(
+                            f"Veryfi tento měsíc: {veryfi_monthly_usage()}/"
+                            f"{FREE_MONTHLY_LIMIT} dokumentů (lokální pojistka "
+                            "bezplatného plánu, nad limit se nic neodesílá).")
+                    veryfi_consent = st.checkbox(
+                        "Souhlasím s odesláním této účtenky do cloudu Veryfi",
+                        key=(f"veryfi_consent_{current_idx}_"
+                             f"{veryfi_consent_nonce}"),
+                    )
+
                 # Tlačítko pro analýzu
-                if st.button("🔍 Analyzovat vybranou účtenku", type="primary"):
+                if st.button(
+                        "🔍 Analyzovat vybranou účtenku", type="primary",
+                        disabled=(engine == "veryfi"
+                                  and (not veryfi_consent or not veryfi_ready))):
                     with st.spinner('Zpracovávám obrázek...'):
                         # Načtení obrázku s rotací
                         image_bytes = st.session_state.uploaded_images[current_idx]
@@ -350,49 +405,76 @@ def process_scan_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                         if rotation != 0:
                             image = image.rotate(-rotation, expand=True)
                         
-                        # OCR parametry
-                        if 'ocr_params' in st.session_state:
-                            used = st.session_state.ocr_params
-                            os.environ['OCR_PSM'] = str(used.get('psm', os.environ.get('OCR_PSM','6')))
-                            os.environ['OCR_SCALE'] = str(used.get('scale', os.environ.get('OCR_SCALE','1.0')))
-                            lang_map_rev = {'ces': 'cs', 'fra': 'fr', 'deu': 'de'}
-                            os.environ['OCR_LANG_OVERRIDE'] = lang_map_rev.get(used.get('lang','ces'), os.environ.get('OCR_LANG_OVERRIDE','auto'))
-                        
-                        extracted_text, _ = process_receipt_image(image)
-                        
-                        # Auto OCR optimalizace
-                        auto_enabled = os.environ.get('OCR_MULTIPASS', '0') in ['1', 'true', 'yes']
-                        if auto_enabled:
-                            override = os.environ.get('OCR_LANG_OVERRIDE', 'auto')
-                            lang_map = {'cs': 'ces', 'fr': 'fra', 'de': 'deu'}
-                            init_lang = lang_map.get(override, 'ces')
+                        if engine == "veryfi":
                             try:
-                                det_lang = detect_language(extracted_text)
-                                init_lang = lang_map.get(det_lang, init_lang)
-                            except Exception:
-                                pass
-                            if init_lang == 'fra':
-                                os.environ['OCR_PROFILE'] = 'dotmatrix'
-                            optimized_text, used = auto_ocr_optimize(preprocess_image(np.array(image)), init_lang)
-                            if optimized_text.strip():
-                                extracted_text = optimized_text
-                                os.environ['OCR_PSM'] = str(used['psm'])
-                                os.environ['OCR_SCALE'] = str(used['scale'])
-                                st.session_state.ocr_params = used
-                        
-                        if extracted_text:
-                            receipt_info = extract_receipt_info(extracted_text)
-                            # Uložit výsledky analýzy
-                            st.session_state.analysis_results[current_idx] = {
-                                'text': extracted_text,
-                                'info': receipt_info
-                            }
-                            st.rerun()
+                                if rotation != 0:
+                                    buffer = io.BytesIO()
+                                    image.save(buffer, format="PNG")
+                                    payload_bytes = buffer.getvalue()
+                                    payload_name = "uctenka.png"
+                                else:
+                                    payload_bytes = image_bytes
+                                    payload_name = "uctenka.jpg"
+                                receipt_info = veryfi_process_receipt_bytes(
+                                    payload_bytes, payload_name)
+                                extracted_text = receipt_info.get("ocr_text", "")
+                                st.session_state.analysis_results[current_idx] = {
+                                    'text': extracted_text,
+                                    'info': receipt_info
+                                }
+                                # Souhlas platí jen pro toto jedno odeslání.
+                                st.session_state['veryfi_consent_nonce'] = (
+                                    veryfi_consent_nonce + 1)
+                                st.rerun()
+                            except VeryfiError as exc:
+                                st.session_state['veryfi_consent_nonce'] = (
+                                    veryfi_consent_nonce + 1)
+                                st.session_state['veryfi_error'] = str(exc)
+                                st.rerun()
                         else:
-                            st.warning("Nepodařilo se extrahovat žádný text. Zkuste účtenku otočit nebo použít jiný obrázek.")
+                            # OCR parametry
+                            if 'ocr_params' in st.session_state:
+                                used = st.session_state.ocr_params
+                                os.environ['OCR_PSM'] = str(used.get('psm', os.environ.get('OCR_PSM','6')))
+                                os.environ['OCR_SCALE'] = str(used.get('scale', os.environ.get('OCR_SCALE','1.0')))
+                                lang_map_rev = {'ces': 'cs', 'fra': 'fr', 'deu': 'de'}
+                                os.environ['OCR_LANG_OVERRIDE'] = lang_map_rev.get(used.get('lang','ces'), os.environ.get('OCR_LANG_OVERRIDE','auto'))
+                        
+                            extracted_text, _ = process_receipt_image(image)
+                        
+                            # Auto OCR optimalizace
+                            auto_enabled = os.environ.get('OCR_MULTIPASS', '0') in ['1', 'true', 'yes']
+                            if auto_enabled:
+                                override = os.environ.get('OCR_LANG_OVERRIDE', 'auto')
+                                lang_map = {'cs': 'ces', 'fr': 'fra', 'de': 'deu'}
+                                init_lang = lang_map.get(override, 'ces')
+                                try:
+                                    det_lang = detect_language(extracted_text)
+                                    init_lang = lang_map.get(det_lang, init_lang)
+                                except Exception:
+                                    pass
+                                if init_lang == 'fra':
+                                    os.environ['OCR_PROFILE'] = 'dotmatrix'
+                                optimized_text, used = auto_ocr_optimize(preprocess_image(np.array(image)), init_lang)
+                                if optimized_text.strip():
+                                    extracted_text = optimized_text
+                                    os.environ['OCR_PSM'] = str(used['psm'])
+                                    os.environ['OCR_SCALE'] = str(used['scale'])
+                                    st.session_state.ocr_params = used
+                        
+                            if extracted_text:
+                                receipt_info = extract_receipt_info(extracted_text)
+                                # Uložit výsledky analýzy
+                                st.session_state.analysis_results[current_idx] = {
+                                    'text': extracted_text,
+                                    'info': receipt_info
+                                }
+                                st.rerun()
+                            else:
+                                st.warning("Nepodařilo se extrahovat žádný text. Zkuste účtenku otočit nebo použít jiný obrázek.")
                 
                 # Zobrazení výsledků analýzy
-                if extracted_text and receipt_info:
+                if receipt_info:
                     st.subheader("Extrahované informace")
                     with st.expander("Zobrazení OCR textu"):
                         st.text(extracted_text)
@@ -402,12 +484,23 @@ def process_scan_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                             used_lang = rev.get(st.session_state.ocr_params.get('lang', used_lang), used_lang)
                         st.caption(f"Použité OCR: PSM={os.environ.get('OCR_PSM','')}, scale={os.environ.get('OCR_SCALE','')}, lang={used_lang}")
                     
+                    if receipt_info.get('items'):
+                        with st.expander("Položky (Veryfi)"):
+                            st.table(receipt_info['items'])
+                    if receipt_info.get('vat_rates'):
+                        with st.expander("Rekapitulace DPH (Veryfi)"):
+                            st.table(receipt_info['vat_rates'])
+
                     with st.form(f"receipt_form_{current_idx}"):
                         merchant = st.text_input("Obchodník", value=receipt_info.get('merchant', ''))
-                        date = st.date_input("Datum", value=receipt_info.get('date', datetime.now()))
+                        date = st.date_input("Datum", value=receipt_info.get('date') or datetime.now())
                         total = st.number_input("Celková částka", min_value=0.0, value=float(receipt_info.get('total', 0.0)))
-                        currency = st.selectbox("Měna", options=APP_CONFIG['supported_currencies'],
-                                                index=APP_CONFIG['supported_currencies'].index(receipt_info.get('currency', APP_CONFIG['default_currency'])))
+                        _currencies = APP_CONFIG['supported_currencies']
+                        _currency = (receipt_info.get('currency')
+                                     if receipt_info.get('currency') in _currencies
+                                     else APP_CONFIG['default_currency'])
+                        currency = st.selectbox("Měna", options=_currencies,
+                                                index=_currencies.index(_currency))
                         payment_method = st.selectbox("Způsob platby", options=['Kartou', 'Hotovost', 'Neznámý'], index=0)
                         purpose = st.selectbox("Účel", options=['Pohonné hmoty', 'Mýtné', 'Ubytování', 'Stravování', 'Ostatní'], index=0)
                         

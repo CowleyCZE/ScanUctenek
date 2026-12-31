@@ -27,7 +27,8 @@ MANIFEST
 venv/
 env/
 ENV/
-# .env
+.env
+.veryfi-usage.json
 .venv
 
 # Testy a pokrytí

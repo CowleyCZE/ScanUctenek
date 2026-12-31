@@ -8,6 +8,7 @@ ScanUctenek je open-source aplikace pro automatizované zpracování účtenek a
 ## Hlavní funkce
 
 - **OCR účtenek:** Automatické rozpoznání textu z obrázků účtenek (využívá Tesseract OCR).
+- **Volitelný cloudový engine Veryfi:** Po výslovném souhlasu pro každou účtenku lze místo lokálního Tesseractu použít Veryfi API (strukturované položky a DPH, bezplatný plán 100 dokumentů/měsíc, lokální pojistka limitu). Výchozí je vždy Tesseract; bez klíčů v `.env` je Veryfi nedostupné. Viz sekce „Volitelný engine Veryfi“ níže.
 - **Parsování a rozpoznávání položek:** Pokročilé parsování textu účtenky, včetně detekce položek, cen, DPH a obchodů.
 - **Export do Excelu:** Možnost exportovat zpracovaná data do přehledné tabulky (XLSX).
 - **Uživatelské slovníky:** Uživatel může definovat vlastní kategorie a slovníky pro přesnější rozpoznání položek.
@@ -33,6 +34,7 @@ ScanUctenek je open-source aplikace pro automatizované zpracování účtenek a
 - `utils/` – Pomocné moduly:
   - `ocr.py`, `ocr_utils.py` – Funkce pro zpracování obrázků a OCR.
   - `receipt_parser.py` – Parsování textu účtenek.
+  - `veryfi_client.py` – Volitelný klient Veryfi API (jen standardní knihovna, mapování odpovědi, měsíční počítadlo kvóty).
   - `excel_export.py` – Export dat do Excelu.
   - `cell_mapping.py` – Mapování kategorií na buňky v Excelu.
   - `word_lists.py` – Práce se slovníky pro rozpoznávání.
@@ -96,6 +98,48 @@ ScanUctenek je open-source aplikace pro automatizované zpracování účtenek a
    ```bash
    streamlit run app.py
    ```
+
+---
+
+## Volitelný engine Veryfi (cloud, opt-in)
+
+Tesseract zůstává výchozí a záložní engine a běží lokálně. Veryfi je
+volitelná alternativa: po zaškrtnutí souhlasu u konkrétní účtenky se její
+obrázek odešle z paměti do cloudu Veryfi (`auto_delete=true`, dokument se
+po extrakci smaže) a strukturovaná odpověď (obchod, datum, celkem, měna,
+položky, rekapitulace DPH) se namapuje na stejná data jako z Tesseractu,
+takže kontrola, uložení i export do Excelu fungují beze změny. Veryfi může
+odeslaná data používat k trénování vlastních modelů – citlivé účtenky
+proto posílejte jen lokálně. Detail: `docs/SOUKROMI-A-SOUBORY.md`.
+
+Nastavení (jednorázově, bez placení):
+
+1. Zaregistrujte bezplatný API účet na <https://app.veryfi.com/signup/api/>
+   (bez platební karty) a nechte aktivní Free plán (100 dokumentů/měsíc);
+   nic neupgradujte.
+2. V <https://app.veryfi.com/api/settings/keys/> vytvořte ideálně
+   client-scoped klíč a poznamenejte si Client ID a klíč (u legacy klíče
+   i username). Hodnoty nikam neposílejte, ani do chatu.
+3. V kořeni projektu zkopírujte `.env.example` jako `.env` a vyplňte
+   `VERYFI_CLIENT_ID` a `VERYFI_API_KEY` (u legacy klíče i
+   `VERYFI_USERNAME`). Soubor `.env` je v `.gitignore` a nikdy se
+   necommituje.
+4. V účtu Veryfi zkontrolujte nastavení soukromí/retence a případný
+   opt-out z trénování modelů, pokud ho rozhraní nabídne.
+5. Spusťte aplikaci, u účtenky zvolte engine „Veryfi (cloud, volitelné)“,
+   přečtěte si upozornění, zaškrtněte souhlas a klikněte na analýzu.
+   Začněte jednou syntetickou nebo bezvýznamnou účtenkou a výsledek
+   zkontrolujte proti originálu.
+
+Pojistka rozpočtu 0 €: aplikace si lokálně počítá odeslané dokumenty
+(`.veryfi-usage.json`, mimo git) a na 100 za měsíc odesílání tvrdě
+zastaví s nabídkou Tesseractu. Chyby klíčů (401), kvóty (429) i výpadek
+sítě se zobrazí srozumitelně; placený plán se nikdy neaktivuje
+automaticky a POST se neopakuje, aby se dokument nezapočítal dvakrát.
+
+CLI: `python cli.py --engine veryfi --veryfi-consent uctenka.jpg` vypíše
+stejný JSON tvar jako Tesseract (položky v `specific_data.items`,
+rekapitulace DPH ve `vat_rates`). Bez `--veryfi-consent` se nic neodesílá.
 
 ---
 
