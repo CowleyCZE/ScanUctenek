@@ -90,6 +90,7 @@ def export_to_excel(
     column_mapping: Dict[str, str],
     template_path: Optional[str] = None,
     existing_workbook: Optional[bytes] = None,
+    written_receipts: Optional[List[Dict[str, Any]]] = None,
 ) -> BytesIO:
     """
     Exportuje účtenky do Excel souboru.
@@ -101,7 +102,11 @@ def export_to_excel(
         existing_workbook: Bajty existujícího .xlsx (např. exportu
             z minula). Nové účtenky se přidají do volných buněk
             za ty, které už v souboru jsou.
-        
+        written_receipts: Volitelný seznam, do kterého se přidají
+            jen účtenky skutečně zapsané do tabulky. Přeskočené
+            (neplatné nebo bez volné buňky) v něm nejsou, aby je
+            volající neoznačil jako exportované.
+
     Returns:
         BytesIO objekt s Excel souborem
 
@@ -198,6 +203,8 @@ def export_to_excel(
                 comment = Comment(comment_text, "Detaily účtenky")
                 sheet[cell].comment = comment
                 written += 1
+                if written_receipts is not None:
+                    written_receipts.append(receipt)
                 
             except Exception as e:
                 logger.error(f"Chyba při zpracování účtenky: {str(e)}")
