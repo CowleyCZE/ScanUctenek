@@ -133,3 +133,40 @@ def test_saved_receipt_rows_show_amount_and_category():
     assert rows[0]['Kategorie'] == 'Pohonné hmoty'
     assert rows[0]['Datum'] == '31.12.2026'
     assert rows[0]['Export'] == 'k exportu'
+
+
+def test_find_duplicate_receipt():
+    from datetime import datetime
+
+    from app import find_duplicate_receipt
+
+    saved = [{
+        'merchant': 'Test Obchod', 'date': datetime(2026, 12, 31),
+        'total': 74.9, 'currency': 'CZK',
+    }]
+    assert find_duplicate_receipt(
+        saved, 'test obchod', datetime(2026, 12, 31), 74.9, 'CZK'
+    ) is saved[0]
+    assert find_duplicate_receipt(
+        saved, 'Test Obchod', datetime(2026, 12, 31), 75.0, 'CZK'
+    ) is None
+    assert find_duplicate_receipt(saved, 'Test Obchod', None, 0.0, 'CZK') is None
+
+
+def test_receipt_totals_and_csv():
+    from datetime import datetime
+
+    from app import receipt_totals, receipts_to_csv
+
+    receipts = [
+        {'merchant': 'A', 'date': datetime(2026, 12, 31), 'total': 74.9,
+         'currency': 'CZK', 'category': 'fuel', 'purpose': 'Pohonné hmoty',
+         'payment_method': 'Kartou', 'exported': True},
+        {'merchant': 'B', 'date': datetime(2026, 12, 30), 'total': 10.0,
+         'currency': 'EUR', 'category': 'food', 'purpose': 'Stravování',
+         'payment_method': 'Hotovost', 'exported': False},
+    ]
+    assert receipt_totals(receipts) == {'CZK': 74.9, 'EUR': 10.0}
+    csv_text = receipts_to_csv(receipts, {'fuel': 'Pohonné hmoty'}).decode('utf-8-sig')
+    assert '74,90' in csv_text
+    assert 'Pohonné hmoty' in csv_text

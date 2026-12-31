@@ -9,7 +9,9 @@ from datetime import datetime, time as datetime_time
 from PIL import Image
 import cv2
 import numpy as np
+import hashlib
 import os
+import shutil
 from typing import Dict, List, Any, Optional, Tuple, Union
 from utils.exceptions import OcrError
 from utils.ocr_utils import perform_ocr, preprocess_image
@@ -18,6 +20,7 @@ from utils.ocr_space import fallback_enabled as ocr_space_fallback_enabled
 from utils.ocr_space import is_configured as ocr_space_is_configured
 from utils.receipt_parser import extract_receipt_info, detect_language
 from utils.excel_export import export_to_excel
+from utils.receipt_store import load_receipts, save_receipts as persist_receipts
 from localization.translations import get_text
 from utils.word_lists import (
     add_field,
@@ -43,9 +46,11 @@ def initialize_session_state() -> None:
     if 'ocr_space_fallback' not in st.session_state:
         st.session_state.ocr_space_fallback = ocr_space_fallback_enabled()
     if 'selected_category' not in st.session_state:
-        st.session_state.selected_category = 'other'
+        st.session_state.selected_category = 'all'
     if 'receipts' not in st.session_state:
-        st.session_state.receipts = []
+        # Uložené účtenky přežijí restart aplikace (lokální JSON,
+        # jen vytažená data, ne obrázky).
+        st.session_state.receipts = load_receipts()
     if 'current_receipt' not in st.session_state:
         st.session_state.current_receipt = None
     if 'excel_file' not in st.session_state:
@@ -76,8 +81,7 @@ def initialize_session_state() -> None:
     if 'preview_image' not in st.session_state:
         st.session_state.preview_image = None
     if 'tesseract_cmd' not in st.session_state:
-        st.session_state.tesseract_cmd = os.environ.get('TESSERACT_CMD', r"C:\Program Files\Tesseract-OCR\tesseract.exe")
-        os.environ['TESSERACT_CMD'] = st.session_state.tesseract_cmd
+        st.session_state.tesseract_cmd = os.environ.get('TESSERACT_CMD') or shutil.which('tesseract') or ''
     # Nové proměnné pro multi-image workflow
     if 'uploaded_images' not in st.session_state:
         st.session_state.uploaded_images = []  # Seznam nahraných obrázků (bytes)
@@ -201,6 +205,7 @@ def save_receipt(receipt_data: Dict[str, Any]) -> bool:
             st.session_state.receipts = []
             
         st.session_state.receipts.append(receipt_data)
+        persist_receipts(st.session_state.receipts)
         return True
         
     except Exception as e:
@@ -220,6 +225,7 @@ def delete_receipt(index: int) -> bool:
     try:
         if 0 <= index < len(st.session_state.receipts):
             st.session_state.receipts.pop(index)
+            persist_receipts(st.session_state.receipts)
             return True
         return False
         
@@ -236,20 +242,20 @@ def process_scan_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
     """
     with tab:
         st.subheader("Skenování účtenky")
+        st.caption("1. Nahrajte nebo vyfoťte účtenku  ·  2. Analyzujte  ·  3. Zkontrolujte údaje a uložte")
 
         flash_message = st.session_state.pop('flash_message', None)
         if flash_message:
             st.success(flash_message)
 
-        render_saved_receipts_list()
-
-        col1, col2 = st.columns([2, 3])
+        col1, col2 = st.columns([2, 3], gap="large")
 
         with col1:
             # Výběr zdroje obrázku
             image_source = st.radio(
                 "Zdroj obrázku",
                 ['upload', 'camera'],
+                format_func=lambda x: '📁 Nahrát soubor' if x == 'upload' else '📷 Kamera',
                 horizontal=True,
                 key='image_source_radio'
             )
@@ -263,10 +269,15 @@ def process_scan_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                     camera_image = st.camera_input("Pořídit snímek")
                     if camera_image is not None:
                         image_bytes = camera_image.read()
-                        # Přidat jako nový obrázek
-                        st.session_state.uploaded_images.append(image_bytes)
-                        st.session_state.current_image_index = len(st.session_state.uploaded_images) - 1
-                        st.rerun()
+                        # camera_input vrací stejný snímek i po rerunu;
+                        # bez kontroly hashe by se přidával pořád dokola.
+                        digest = hashlib.sha256(image_bytes).hexdigest()
+                        known = st.session_state.setdefault('camera_digests', set())
+                        if digest not in known:
+                            known.add(digest)
+                            st.session_state.uploaded_images.append(image_bytes)
+                            st.session_state.current_image_index = len(st.session_state.uploaded_images) - 1
+                            st.rerun()
                     if st.button("Vypnout kameru"):
                         st.session_state.camera_enabled = False
                         st.rerun()
@@ -375,7 +386,44 @@ def process_scan_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                     saved_ocr_metadata = {}
                 
                 # Tlačítko pro analýzu
-                if st.button("🔍 Analyzovat vybranou účtenku", type="primary"):
+                unanalyzed = [
+                    idx for idx in range(len(st.session_state.uploaded_images))
+                    if idx not in st.session_state.analysis_results
+                ]
+                if len(unanalyzed) > 1 and st.button(
+                    f"🔍 Analyzovat všechny zbývající účtenky ({len(unanalyzed)})",
+                    use_container_width=True,
+                ):
+                    progress = st.progress(0.0)
+                    failures = 0
+                    for position, idx in enumerate(unanalyzed):
+                        try:
+                            batch_image = Image.open(
+                                io.BytesIO(st.session_state.uploaded_images[idx])
+                            )
+                            batch_rotation = st.session_state.image_rotations.get(idx, 0)
+                            if batch_rotation:
+                                batch_image = batch_image.rotate(-batch_rotation, expand=True)
+                            batch_text, batch_data = process_receipt_image(batch_image)
+                            if batch_text:
+                                st.session_state.analysis_results[idx] = {
+                                    'text': batch_text,
+                                    'info': extract_receipt_info(batch_text),
+                                    'ocr_metadata': batch_data.get('metadata') or {},
+                                }
+                            else:
+                                failures += 1
+                        except Exception:
+                            failures += 1
+                        progress.progress((position + 1) / len(unanalyzed))
+                    st.session_state.flash_message = (
+                        f"Hromadná analýza hotová: "
+                        f"{len(unanalyzed) - failures} z {len(unanalyzed)} účtenek rozpoznáno"
+                        + (f", {failures} se nepodařilo." if failures else ".")
+                    )
+                    st.rerun()
+
+                if st.button("🔍 Analyzovat vybranou účtenku", type="primary", use_container_width=True):
                     with st.spinner('Zpracovávám obrázek...'):
                         # Načtení obrázku s rotací
                         image_bytes = st.session_state.uploaded_images[current_idx]
@@ -448,55 +496,104 @@ def process_scan_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                         provider = saved_ocr_metadata.get('provider', 'tesseract')
                         st.caption(f"Použité OCR: {provider}, PSM={os.environ.get('OCR_PSM','')}, scale={os.environ.get('OCR_SCALE','')}, lang={used_lang}")
                     
+                    payment_options = ['Kartou', 'Hotovost', 'Neznámý']
+                    purpose_options = ['Pohonné hmoty', 'Mýtné', 'Ubytování', 'Stravování', 'Ostatní']
+                    detected_payment = receipt_info.get('payment_method') or 'Kartou'
+                    detected_purpose = receipt_info.get('purpose') or 'Ostatní'
+                    duplicate = find_duplicate_receipt(
+                        st.session_state.receipts,
+                        receipt_info.get('merchant', ''),
+                        receipt_info.get('date'),
+                        float(receipt_info.get('total', 0.0) or 0.0),
+                        receipt_info.get('currency', APP_CONFIG['default_currency']),
+                    )
+                    if duplicate is not None:
+                        st.warning(
+                            "Podobná účtenka už je uložená "
+                            f"({duplicate.get('merchant', '')}, "
+                            f"{float(duplicate.get('total', 0.0) or 0.0):.2f} "
+                            f"{duplicate.get('currency', '')}). "
+                            "Zkontrolujte, zda ji neukládáte podruhé."
+                        )
+
                     with st.form(f"receipt_form_{current_idx}"):
                         merchant = st.text_input("Obchodník", value=receipt_info.get('merchant', ''))
-                        date = st.date_input("Datum", value=receipt_info.get('date', datetime.now()))
-                        total = st.number_input("Celková částka", min_value=0.0, value=float(receipt_info.get('total', 0.0)))
-                        currency = st.selectbox("Měna", options=APP_CONFIG['supported_currencies'],
-                                                index=APP_CONFIG['supported_currencies'].index(receipt_info.get('currency', APP_CONFIG['default_currency'])))
-                        payment_method = st.selectbox("Způsob platby", options=['Kartou', 'Hotovost', 'Neznámý'], index=0)
-                        purpose = st.selectbox("Účel", options=['Pohonné hmoty', 'Mýtné', 'Ubytování', 'Stravování', 'Ostatní'], index=0)
-                        
-                        if st.form_submit_button("Uložit účtenku"):
-                            # st.date_input vrací datetime.date; ukládáme
-                            # datetime, ať datum sedí i exportu do Excelu.
-                            receipt_date = (
-                                date
-                                if isinstance(date, datetime)
-                                else datetime.combine(date, datetime_time.min)
+                        form_col1, form_col2 = st.columns(2)
+                        with form_col1:
+                            date = st.date_input("Datum", value=receipt_info.get('date', datetime.now()))
+                            currency = st.selectbox("Měna", options=APP_CONFIG['supported_currencies'],
+                                                    index=APP_CONFIG['supported_currencies'].index(receipt_info.get('currency', APP_CONFIG['default_currency'])))
+                            payment_method = st.selectbox(
+                                "Způsob platby", options=payment_options,
+                                index=payment_options.index(detected_payment) if detected_payment in payment_options else 0,
                             )
-                            category = purpose_to_category(purpose)
-                            receipt_data = {
-                                'merchant': merchant, 'date': receipt_date, 'total': total, 'currency': currency,
-                                'category': category, 'payment_method': payment_method,
-                                'purpose': purpose, 'timestamp': datetime.now(),
-                                'exported': False,
-                            }
-                            if save_receipt(receipt_data):
-                                # Hláška musí přežít rerun, jinak účtenka
-                                # zdánlivě zmizí bez potvrzení uložení.
-                                st.session_state.flash_message = (
-                                    f"Účtenka byla uložena do kategorie "
-                                    f"{st.session_state.receipt_categories.get(category, category)}. "
-                                    f"Najdete ji v záložkách Historie a Export "
-                                    f"(celkem uloženo: {len(st.session_state.receipts)})."
-                                )
-                                # Historie/Export filtrují podle kategorie
-                                # v panelu, přepneme ji na kategorii účtenky.
-                                st.session_state.selected_category = category
-                                # Starý export už neodpovídá uloženým datům.
-                                st.session_state.excel_file = None
-                                # Smazat pouze výsledek analýzy, ne obrázek
-                                if current_idx in st.session_state.analysis_results:
-                                    del st.session_state.analysis_results[current_idx]
-                                # Přejít na další obrázek, pokud existuje
-                                if current_idx < len(st.session_state.uploaded_images) - 1:
-                                    st.session_state.current_image_index += 1
-                                st.rerun()
+                        with form_col2:
+                            total = st.number_input(
+                                "Celková částka", min_value=0.0, step=0.01, format="%.2f",
+                                value=float(receipt_info.get('total', 0.0) or 0.0),
+                            )
+                            purpose = st.selectbox(
+                                "Účel / kategorie", options=purpose_options,
+                                index=purpose_options.index(detected_purpose) if detected_purpose in purpose_options else len(purpose_options) - 1,
+                            )
+                            receipt_number = st.text_input(
+                                "Číslo účtenky (nepovinné)",
+                                value=receipt_info.get('receipt_number', '') or '',
+                            )
+                        save_anyway = True
+                        if duplicate is not None:
+                            save_anyway = st.checkbox(
+                                "Uložit i tak, není to duplicita", value=False
+                            )
+
+                        if st.form_submit_button("💾 Uložit účtenku", type="primary", use_container_width=True):
+                            if total <= 0:
+                                st.error("Celková částka musí být větší než 0. Doplňte ji prosím ručně.")
+                            elif duplicate is not None and not save_anyway:
+                                st.error("Účtenka vypadá jako duplicita. Zaškrtněte prosím potvrzení, nebo ji neukládejte.")
                             else:
-                                st.error("Chyba při ukládání účtenky.")
+                                # st.date_input vrací datetime.date; ukládáme
+                                # datetime, ať datum sedí i exportu do Excelu.
+                                receipt_date = (
+                                    date
+                                    if isinstance(date, datetime)
+                                    else datetime.combine(date, datetime_time.min)
+                                )
+                                category = purpose_to_category(purpose)
+                                receipt_data = {
+                                    'merchant': merchant, 'date': receipt_date, 'total': total, 'currency': currency,
+                                    'category': category, 'payment_method': payment_method,
+                                    'purpose': purpose, 'timestamp': datetime.now(),
+                                    'receipt_number': receipt_number,
+                                    'specific_data': receipt_info.get('specific_data') or {},
+                                    'exported': False,
+                                }
+                                if save_receipt(receipt_data):
+                                    # Hláška musí přežít rerun, jinak účtenka
+                                    # zdánlivě zmizí bez potvrzení uložení.
+                                    st.session_state.flash_message = (
+                                        f"Účtenka byla uložena do kategorie "
+                                        f"{st.session_state.receipt_categories.get(category, category)}. "
+                                        f"Najdete ji v seznamu níže, v Historii a v Exportu "
+                                        f"(celkem uloženo: {len(st.session_state.receipts)})."
+                                    )
+                                    st.session_state.selected_category = category
+                                    # Starý export už neodpovídá uloženým datům.
+                                    st.session_state.excel_file = None
+                                    # Smazat pouze výsledek analýzy, ne obrázek
+                                    if current_idx in st.session_state.analysis_results:
+                                        del st.session_state.analysis_results[current_idx]
+                                    # Přejít na další obrázek, pokud existuje
+                                    if current_idx < len(st.session_state.uploaded_images) - 1:
+                                        st.session_state.current_image_index += 1
+                                    st.rerun()
+                                else:
+                                    st.error("Chyba při ukládání účtenky.")
                 elif current_idx not in st.session_state.analysis_results:
                     st.info("Klikněte na tlačítko 'Analyzovat vybranou účtenku' pro spuštění OCR analýzy.")
+
+        st.divider()
+        render_saved_receipts_list()
 
 PURPOSE_TO_CATEGORY = {
     'Pohonné hmoty': 'fuel',
@@ -590,11 +687,90 @@ def render_saved_receipts_list() -> None:
     if not receipts:
         st.info("Zatím žádné uložené účtenky. Rozpoznanou účtenku uložte tlačítkem „Uložit účtenku“.")
         return
+    totals = receipt_totals(receipts)
+    pending = len(receipts_to_export(receipts))
+    metric_cols = st.columns(2 + max(len(totals), 1))
+    metric_cols[0].metric("Uloženo účtenek", len(receipts))
+    metric_cols[1].metric("K exportu", pending)
+    for offset, (currency, amount) in enumerate(sorted(totals.items())):
+        metric_cols[2 + offset].metric(
+            f"Součet {currency}", f"{amount:,.2f} {currency}".replace(',', ' ')
+        )
     st.dataframe(
         saved_receipt_rows(receipts, st.session_state.receipt_categories),
         use_container_width=True,
         hide_index=True,
     )
+
+
+def find_duplicate_receipt(
+    receipts: List[Dict[str, Any]],
+    merchant: str,
+    receipt_date: Any,
+    total: float,
+    currency: str,
+) -> Optional[Dict[str, Any]]:
+    """Už uložená účtenka se stejným obchodníkem, datem a částkou."""
+    if not total:
+        return None
+    target_day = receipt_date.date() if isinstance(receipt_date, datetime) else receipt_date
+    for receipt in receipts or []:
+        existing_date = receipt.get('date')
+        existing_day = (
+            existing_date.date() if isinstance(existing_date, datetime) else existing_date
+        )
+        if (
+            (receipt.get('merchant') or '').strip().lower()
+            == (merchant or '').strip().lower()
+            and existing_day == target_day
+            and abs(float(receipt.get('total', 0.0) or 0.0) - float(total)) < 0.005
+            and receipt.get('currency') == currency
+        ):
+            return receipt
+    return None
+
+
+def receipt_totals(receipts: List[Dict[str, Any]]) -> Dict[str, float]:
+    """Součty uložených účtenek podle měny."""
+    totals: Dict[str, float] = {}
+    for receipt in receipts or []:
+        currency = receipt.get('currency') or ''
+        totals[currency] = totals.get(currency, 0.0) + float(
+            receipt.get('total', 0.0) or 0.0
+        )
+    return totals
+
+
+def receipts_to_csv(
+    receipts: List[Dict[str, Any]], category_labels: Dict[str, str]
+) -> bytes:
+    """Uložené účtenky jako CSV (středník, desetinná čárka pro Excel)."""
+    import csv
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, delimiter=';')
+    writer.writerow(
+        ['Datum', 'Obchodník', 'Částka', 'Měna', 'Kategorie', 'Účel',
+         'Způsob platby', 'Číslo účtenky', 'Exportováno']
+    )
+    for receipt in receipts or []:
+        receipt_date = receipt.get('date')
+        writer.writerow(
+            [
+                receipt_date.strftime('%d.%m.%Y')
+                if hasattr(receipt_date, 'strftime')
+                else str(receipt_date or ''),
+                receipt.get('merchant', ''),
+                f"{float(receipt.get('total', 0.0) or 0.0):.2f}".replace('.', ','),
+                receipt.get('currency', ''),
+                category_labels.get(receipt.get('category'), receipt.get('purpose', '')),
+                receipt.get('purpose', ''),
+                receipt.get('payment_method', ''),
+                receipt.get('receipt_number', ''),
+                'ano' if receipt.get('exported') else 'ne',
+            ]
+        )
+    return buffer.getvalue().encode('utf-8-sig')
 
 
 def process_history_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
@@ -607,12 +783,27 @@ def process_history_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
     with tab:
         st.subheader("Historie účtenek")
         
-        filtered_receipts = get_filtered_receipts_with_index(
-            st.session_state.selected_category
-        )
+        search = st.text_input(
+            "Hledat v účtenkách (obchodník, účel, číslo účtenky)",
+            key='history_search',
+        ).strip().lower()
+        if st.session_state.selected_category == 'all':
+            filtered_receipts = list(enumerate(st.session_state.receipts or []))
+        else:
+            filtered_receipts = get_filtered_receipts_with_index(
+                st.session_state.selected_category
+            )
+        if search:
+            filtered_receipts = [
+                (i, r) for i, r in filtered_receipts
+                if search in ' '.join(
+                    str(r.get(field, ''))
+                    for field in ('merchant', 'purpose', 'receipt_number')
+                ).lower()
+            ]
 
         if not filtered_receipts:
-            st.info("V této kategorii nejsou žádné účtenky.")
+            st.info("Žádné účtenky neodpovídají zvolené kategorii a hledání.")
             return
 
         # Zobrazení účtenek; i je původní index v celém seznamu,
@@ -713,7 +904,7 @@ def process_export_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
         to_export = receipts_to_export(receipts, include_exported)
         st.write(f"K vložení do Excelu: {len(to_export)} účtenek.")
 
-        if st.button("Exportovat do Excelu"):
+        if st.button("📗 Exportovat do Excelu", type="primary", use_container_width=True):
             if target == 'existing' and not existing_bytes:
                 st.error("Nejdřív vyberte existující Excel soubor, nebo zvolte nový Excel soubor.")
             elif not to_export:
@@ -747,6 +938,7 @@ def process_export_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                         )
                         for receipt in to_export:
                             receipt['exported'] = True
+                        persist_receipts(receipts)
                         st.success(
                             f"Do Excelu bylo vloženo {len(to_export)} účtenek. "
                             f"Stáhněte si soubor tlačítkem níže."
@@ -762,7 +954,9 @@ def process_export_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
         # Stažení souboru
         if st.session_state.excel_file:
             st.download_button(
-                label="Stáhnout Excel soubor",
+                label="⬇️ Stáhnout Excel soubor",
+                type="primary",
+                use_container_width=True,
                 data=st.session_state.excel_file,
                 file_name=st.session_state.get(
                     'excel_file_name',
@@ -770,6 +964,13 @@ def process_export_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                 ),
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             )
+        st.download_button(
+            label="⬇️ Stáhnout všechny uložené účtenky jako CSV",
+            data=receipts_to_csv(receipts, st.session_state.receipt_categories),
+            file_name=f"uctenky_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
 
 
 def process_settings_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
@@ -782,14 +983,17 @@ def process_settings_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
     with tab:
         st.subheader("Nastavení")
         
-        # Nastavení jazyka (UI)
-        language = st.selectbox(
-            "Jazyk",
-            options=list(APP_CONFIG['supported_languages'].keys()),
-            format_func=lambda x: APP_CONFIG['supported_languages'][x]
+        st.caption(
+            "Rozhraní je česky; OCR umí češtinu, francouzštinu a němčinu "
+            "a jazyk účtenky pozná samo."
         )
-        # OCR jazykový override
-        lang_override = st.selectbox("OCR jazyk", options=['auto', 'cs', 'fr', 'de'], index=0)
+        lang_options = ['auto', 'cs', 'fr', 'de']
+        current_lang = os.environ.get('OCR_LANG_OVERRIDE', 'auto')
+        lang_override = st.selectbox(
+            "OCR jazyk", options=lang_options,
+            index=lang_options.index(current_lang) if current_lang in lang_options else 0,
+            format_func=lambda x: {'auto': 'Automaticky', 'cs': 'Čeština', 'fr': 'Francouzština', 'de': 'Němčina'}[x],
+        )
         os.environ['OCR_LANG_OVERRIDE'] = lang_override
         
         # Nastavení OCR. Výchozí Tesseract běží lokálně; OCR.space je
@@ -828,19 +1032,27 @@ def process_settings_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                            "OCR_SPACE_API_KEY. Bezplatný klíč získáte na "
                            "https://ocr.space/ocrapi/freekey")
 
-        tesseract_cmd_input = st.text_input("Cesta k Tesseract OCR", value=st.session_state.tesseract_cmd)
-        if tesseract_cmd_input != st.session_state.tesseract_cmd:
-            st.session_state.tesseract_cmd = tesseract_cmd_input
-            if tesseract_cmd_input:
-                os.environ['TESSERACT_CMD'] = tesseract_cmd_input
-            st.rerun()
-        if st.session_state.tesseract_cmd:
-            if os.path.exists(st.session_state.tesseract_cmd):
-                st.success("Cesta k Tesseract je platná")
-            else:
-                st.error("Cesta k Tesseract není platná")
+        if st.session_state.tesseract_cmd and os.path.exists(st.session_state.tesseract_cmd):
+            st.success(f"Lokální Tesseract nalezen: {st.session_state.tesseract_cmd}")
+        elif ocr_provider == 'tesseract' and not ocr_space_fallback:
+            st.warning(
+                "Lokální Tesseract nebyl nalezen. Nainstalujte ho "
+                "(sudo apt install tesseract-ocr tesseract-ocr-ces), "
+                "nebo v Nastavení zvolte OCR.space."
+            )
+        with st.expander("Pokročilé: cesta k Tesseractu"):
+            tesseract_cmd_input = st.text_input(
+                "Cesta k Tesseract OCR (prázdné = hledat v systému)",
+                value=st.session_state.tesseract_cmd,
+            )
+            if tesseract_cmd_input != st.session_state.tesseract_cmd:
+                st.session_state.tesseract_cmd = tesseract_cmd_input
+                if tesseract_cmd_input:
+                    os.environ['TESSERACT_CMD'] = tesseract_cmd_input
+                st.rerun()
 
-        st.subheader("OCR parametry")
+        st.subheader("Pokročilé OCR parametry")
+        st.caption("Výchozí hodnoty stačí pro běžné účtenky; měňte jen když rozpoznávání zlobí.")
         psm_value = st.selectbox("PSM (Page Segmentation Mode)", options=[6, 4, 11], index=0)
         conf_thr = st.slider("Confidence threshold", min_value=0, max_value=100, value=40)
         if os.environ.get('OCR_PSM') != str(psm_value) or os.environ.get('OCR_CONF_THRESH') != str(conf_thr):
@@ -849,7 +1061,10 @@ def process_settings_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
 
         scale_value = st.select_slider("Zvětšení (scale)", options=[1.0, 1.5, 2.0], value=1.0)
         deskew_enable = st.checkbox("Odskevení (narovnání textu)", value=True)
-        multipass_enable = st.checkbox("Multipass OCR (zkusit více jazyků/PSM)", value=True)
+        multipass_enable = st.checkbox(
+            "Multipass OCR (zkusit více jazyků/PSM, pomalejší)",
+            value=os.environ.get('OCR_MULTIPASS', '0') in ['1', 'true', 'yes'],
+        )
         os.environ['OCR_SCALE'] = str(scale_value)
         os.environ['OCR_DESKEW'] = '1' if deskew_enable else '0'
         os.environ['OCR_MULTIPASS'] = '1' if multipass_enable else '0'
@@ -908,9 +1123,9 @@ def main():
     # Nastavení stránky
     st.set_page_config(
         page_title="SkenÚčtenek",
-        page_icon="📝",
-        layout="centered",
-        initial_sidebar_state="collapsed",
+        page_icon="🧾",
+        layout="wide",
+        initial_sidebar_state="expanded",
     )
     
     # Načtení CSS
@@ -927,13 +1142,23 @@ def main():
         except Exception as e:
             logger.error(f"Chyba při zobrazování SVG: {str(e)}")
             st.write("SkenÚčtenek")
-        st.title("SkenÚčtenek")
-        
-        # Kategorie účtenek
-        st.subheader("Kategorie účtenek")
+        st.title("🧾 SkenÚčtenek")
+        st.caption("Rozpoznávání účtenek a export do Excelu")
 
-        # Načtení všech kategorií
-        all_categories = list(st.session_state.receipt_categories.keys())
+        receipts = st.session_state.receipts or []
+        st.metric("Uloženo účtenek", len(receipts))
+        st.metric("K exportu", len(receipts_to_export(receipts)))
+        for currency, amount in sorted(receipt_totals(receipts).items()):
+            st.metric(
+                f"Součet {currency}",
+                f"{amount:,.2f} {currency}".replace(',', ' '),
+            )
+
+        st.divider()
+        # Kategorie účtenek (filtr pro záložku Historie)
+        st.subheader("Historie: kategorie")
+
+        all_categories = ['all'] + list(st.session_state.receipt_categories.keys())
 
         # Bez key: index řídí selected_category, takže uložení účtenky
         # může kategorii přepnout programově (stav widgetu s key by
@@ -943,7 +1168,7 @@ def main():
             "Vyberte kategorii účtenky",
             options=all_categories,
             index=all_categories.index(selected) if selected in all_categories else 0,
-            format_func=lambda x: st.session_state.receipt_categories.get(x, x),
+            format_func=lambda x: 'Všechny kategorie' if x == 'all' else st.session_state.receipt_categories.get(x, x),
         )
         
         if category != st.session_state.selected_category:
@@ -951,14 +1176,14 @@ def main():
             st.rerun()
     
     # Hlavní nadpis
-    st.title(get_text('app_name', 'cs'))
+    st.title("🧾 SkenÚčtenek")
     
     # Navigace
     tabs = st.tabs([
-        get_text('scan_tab', 'cs'),
-        get_text('history_tab', 'cs'),
-        get_text('export_tab', 'cs'),
-        get_text('settings_tab', 'cs')
+        "📷 Skenování",
+        "🗂️ Historie",
+        "📗 Export",
+        "⚙️ Nastavení",
     ])
     
     # Zpracování jednotlivých záložek

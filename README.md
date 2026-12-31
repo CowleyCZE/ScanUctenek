@@ -13,6 +13,14 @@ ScanUctenek je open-source aplikace pro automatizované zpracování účtenek a
 - **Uživatelské slovníky:** Uživatel může definovat vlastní kategorie a slovníky pro přesnější rozpoznání položek.
 - **Lokalizace:** Podpora vícejazyčného rozhraní (čeština, francouzština, němčina).
 - **Webové rozhraní:** Streamlit webové UI pro snadnou správu účtenek.
+- **Seznam uložených účtenek** s částkou, kategorií a součty na stránce
+  skenování i v Exportu; data přežijí restart aplikace (lokální
+  `data/receipts.json`, jen vytažená data, ne obrázky).
+- **Export do nového i existujícího Excelu:** nové účtenky se přidají
+  do souboru z předchozího exportu bez zdvojení už exportovaných;
+  k dispozici je i CSV export všech uložených účtenek.
+- **Hromadná analýza** více nahraných účtenek najednou a varování
+  před uložením duplicity.
 
 ---
 
@@ -163,3 +171,15 @@ Příspěvky jsou vítány! Pro úpravy doporučujeme forknout repozitář, vytv
 ## Licence
 
 Projekt je dostupný pod licencí MIT.
+
+---
+
+## Návrhy dalších funkcí
+
+- Import PDF účtenek (faktury z e-mailu) vedle fotografií.
+- Měsíční přehled výdajů podle kategorií s grafem a porovnáním měsíců.
+- Úprava už uložené účtenky v Historii (teď jde jen smazat a uložit znovu).
+- Párování účtenek s bankovním výpisem (CSV z banky).
+- Automatické předvyplnění účelu a způsobu platby podle obchodníka
+  z předchozích účtenek.
+- Záloha a obnova dat účtenek (export/import JSON) pro přesun na jiný počítač.
