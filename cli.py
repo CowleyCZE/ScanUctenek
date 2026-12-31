@@ -3,6 +3,12 @@
 
 Použití:
     python cli.py uctenka.jpg            # OCR obrázku (Tesseract)
+    python cli.py --ocr-space-fallback uctenka.jpg
+                                         # při selhání Tesseractu OCR.space
+                                         # (vyžaduje OCR_SPACE_API_KEY;
+                                         # obrázek se odešle třetí straně)
+    python cli.py --ocr-provider ocr.space uctenka.jpg
+                                         # přímo OCR.space
     python cli.py --text uctenka.txt     # už rozpoznaný text, bez OCR
     python cli.py --text -               # text ze stdin
 
@@ -45,15 +51,27 @@ def receipt_to_json(text: str) -> dict:
     }
 
 
-def ocr_image(path: Path, language: str) -> str:
+def ocr_image(
+    path: Path,
+    language: str,
+    ocr_provider: str = "tesseract",
+    cloud_fallback: bool | None = None,
+) -> str:
     # Import až tady: --text režim nesmí vyžadovat OpenCV/Tesseract.
     import numpy as np
     from PIL import Image
 
     from utils.ocr_utils import perform_ocr, preprocess_image
 
-    image = Image.open(path)
-    text, _meta = perform_ocr(preprocess_image(np.array(image)), language=language)
+    with Image.open(path) as opened:
+        image = opened.copy()
+    text, _meta = perform_ocr(
+        preprocess_image(np.array(image)),
+        language=language,
+        ocr_provider=ocr_provider,
+        original_image=image,
+        cloud_fallback=cloud_fallback,
+    )
     return text
 
 
@@ -64,13 +82,26 @@ def main(argv: list[str] | None = None) -> int:
                         help="vstup je už rozpoznaný text, OCR se přeskočí")
     parser.add_argument("--language", default="ces",
                         help="jazyk OCR pro Tesseract (ces/fra/deu)")
+    parser.add_argument("--ocr-provider", default="tesseract",
+                        choices=["tesseract", "ocr.space"],
+                        help="OCR poskytovatel (výchozí lokální tesseract; "
+                             "ocr.space odesílá obrázek třetí straně a "
+                             "vyžaduje OCR_SPACE_API_KEY)")
+    parser.add_argument("--ocr-space-fallback", action="store_true",
+                        help="při selhání lokálního OCR zkusit OCR.space "
+                             "(vyžaduje OCR_SPACE_API_KEY)")
     args = parser.parse_args(argv)
 
     try:
         if args.text:
             text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
         else:
-            text = ocr_image(Path(args.file), args.language)
+            text = ocr_image(
+                Path(args.file),
+                args.language,
+                args.ocr_provider,
+                cloud_fallback=True if args.ocr_space_fallback else None,
+            )
     except Exception as exc:  # noqa: BLE001 - CLI hlásí chybu a končí
         print(f"chyba: {exc}", file=sys.stderr)
         return 1

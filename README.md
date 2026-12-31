@@ -7,7 +7,7 @@ ScanUctenek je open-source aplikace pro automatizované zpracování účtenek a
 
 ## Hlavní funkce
 
-- **OCR účtenek:** Automatické rozpoznání textu z obrázků účtenek (využívá Tesseract OCR).
+- **OCR účtenek:** Automatické rozpoznání textu z obrázků účtenek (výchozí lokální Tesseract OCR; volitelně cloudová záloha OCR.space, viz níže).
 - **Parsování a rozpoznávání položek:** Pokročilé parsování textu účtenky, včetně detekce položek, cen, DPH a obchodů.
 - **Export do Excelu:** Možnost exportovat zpracovaná data do přehledné tabulky (XLSX).
 - **Uživatelské slovníky:** Uživatel může definovat vlastní kategorie a slovníky pro přesnější rozpoznání položek.
@@ -96,6 +96,29 @@ ScanUctenek je open-source aplikace pro automatizované zpracování účtenek a
    ```bash
    streamlit run app.py
    ```
+
+---
+
+## Volitelná záloha OCR.space
+
+Když lokální Tesseract z fotografie nic nerozpozná, může aplikace
+zkusit bezplatné OCR.space API. Je to **opt-in**: bez nastavení se
+nic neodesílá a vše běží lokálně. Obrázek účtenky se při zapnutí
+odesílá na servery OCR.space.
+
+```bash
+export OCR_SPACE_API_KEY="vas-klic"   # zdarma: https://ocr.space/ocrapi/freekey
+export OCR_SPACE_FALLBACK=1
+streamlit run app.py
+# nebo v CLI:
+python cli.py --ocr-space-fallback uctenka.jpg
+```
+
+Bezplatný tarif (ověřeno 31. 12. 2026 v oficiální dokumentaci):
+25 000 požadavků/měsíc, 500/den/IP, soubor do 1 MB. Detail,
+všechny proměnné prostředí a chování při limitech popisuje
+[docs/OCR-SPACE.md](docs/OCR-SPACE.md), ukázková konfigurace je
+v `.env.example`.
 
 ---
 
