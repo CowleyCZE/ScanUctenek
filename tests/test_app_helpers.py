@@ -96,3 +96,40 @@ def test_filtered_receipts_keep_original_index(mock_session_state):
     ]
     filtered = get_filtered_receipts_with_index('fuel')
     assert [(index, r['merchant']) for index, r in filtered] == [(0, 'A'), (2, 'C')]
+
+
+def test_receipts_to_export_skips_exported():
+    from app import receipts_to_export
+
+    receipts = [
+        {'merchant': 'A', 'exported': True},
+        {'merchant': 'B', 'exported': False},
+        {'merchant': 'C'},
+    ]
+    assert [r['merchant'] for r in receipts_to_export(receipts)] == ['B', 'C']
+    assert len(receipts_to_export(receipts, include_exported=True)) == 3
+
+
+def test_saved_receipt_rows_show_amount_and_category():
+    from datetime import datetime
+
+    from app import saved_receipt_rows
+
+    rows = saved_receipt_rows(
+        [
+            {
+                'merchant': 'Test',
+                'date': datetime(2026, 12, 31),
+                'total': 74.9,
+                'currency': 'CZK',
+                'category': 'fuel',
+                'purpose': 'Pohonné hmoty',
+                'exported': False,
+            }
+        ],
+        {'fuel': 'Pohonné hmoty'},
+    )
+    assert rows[0]['Částka'] == 74.9
+    assert rows[0]['Kategorie'] == 'Pohonné hmoty'
+    assert rows[0]['Datum'] == '31.12.2026'
+    assert rows[0]['Export'] == 'k exportu'
