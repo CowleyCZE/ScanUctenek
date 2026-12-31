@@ -861,6 +861,10 @@ def process_export_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
     with tab:
         st.subheader("Export účtenek")
 
+        export_flash = st.session_state.pop('export_flash_message', None)
+        if export_flash:
+            st.success(export_flash)
+
         render_saved_receipts_list()
 
         receipts = st.session_state.receipts or []
@@ -939,10 +943,16 @@ def process_export_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                         for receipt in to_export:
                             receipt['exported'] = True
                         persist_receipts(receipts)
-                        st.success(
+                        # Seznam účtenek se vykreslil před exportem,
+                        # takže by v něm dál svítilo „k exportu“.
+                        # Rerun ho překreslí na „exportováno“;
+                        # hláška i tlačítko ke stažení ho přežijí
+                        # přes session state.
+                        st.session_state.export_flash_message = (
                             f"Do Excelu bylo vloženo {len(to_export)} účtenek. "
                             f"Stáhněte si soubor tlačítkem níže."
                         )
+                        st.rerun()
                     else:
                         st.session_state.excel_file = None
                         st.error("Export vytvořil prázdný soubor, nic se nestahuje.")
