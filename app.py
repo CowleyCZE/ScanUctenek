@@ -864,6 +864,9 @@ def process_export_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
         export_flash = st.session_state.pop('export_flash_message', None)
         if export_flash:
             st.success(export_flash)
+        export_warning = st.session_state.pop('export_flash_warning', None)
+        if export_warning:
+            st.warning(export_warning)
 
         render_saved_receipts_list()
 
@@ -926,10 +929,12 @@ def process_export_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                         'purpose': 'Účel',
                         'currency': 'Měna'
                     }
+                    written_receipts = []
                     excel_file = export_to_excel(
                         to_export,
                         column_mapping,
                         existing_workbook=existing_bytes,
+                        written_receipts=written_receipts,
                     )
                     excel_bytes = excel_file.getvalue()
                     if excel_bytes:
@@ -940,7 +945,9 @@ def process_export_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                             existing_name
                             or f"receipts_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
                         )
-                        for receipt in to_export:
+                        # Jen skutečně zapsané: přeskočené (plný rozsah
+                        # buněk, neplatná data) zůstávají k exportu.
+                        for receipt in written_receipts:
                             receipt['exported'] = True
                         persist_receipts(receipts)
                         # Seznam účtenek se vykreslil před exportem,
@@ -949,9 +956,16 @@ def process_export_tab(tab: "st.delta_generator.DeltaGenerator") -> None:
                         # hláška i tlačítko ke stažení ho přežijí
                         # přes session state.
                         st.session_state.export_flash_message = (
-                            f"Do Excelu bylo vloženo {len(to_export)} účtenek. "
+                            f"Do Excelu bylo vloženo {len(written_receipts)} účtenek. "
                             f"Stáhněte si soubor tlačítkem níže."
                         )
+                        skipped = len(to_export) - len(written_receipts)
+                        if skipped:
+                            st.session_state.export_flash_warning = (
+                                f"{skipped} účtenek se do tabulky nevešlo "
+                                f"(plný rozsah buněk nebo neplatná data) "
+                                f"a zůstává označených k exportu."
+                            )
                         st.rerun()
                     else:
                         st.session_state.excel_file = None
