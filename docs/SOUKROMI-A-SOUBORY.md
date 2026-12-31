@@ -5,8 +5,13 @@ Ověřeno v kódu 26. 12. 2026:
 - **Nahrané obrázky se neukládají na disk.** `app.py` je drží jako bajty
   v `st.session_state.uploaded_images` (paměť procesu Streamlitu).
   Tlačítko „Odebrat účtenku“ je ze session odstraní; po skončení session
-  zmizí. Uložená účtenka (`save_receipt`) ukládá jen vytažená data do
-  session, ne obrázek.
+  zmizí.
+- **Vytažená data uložených účtenek** (obchodník, datum, částka,
+  kategorie, stav exportu) se od 31. 12. 2026 ukládají lokálně do
+  `data/receipts.json`, aby přežila restart aplikace. Soubor je
+  v `.gitignore`, má oprávnění 0600 a obrázky neobsahuje. Cestu lze
+  změnit proměnnou `SCANUCTENEK_RECEIPTS_FILE`; prázdná hodnota
+  ukládání na disk vypne. Účtenku lze smazat v záložce Historie.
 - **OCR běží ve výchozím stavu lokálně** přes Tesseract
   (`utils/ocr_utils.py`), žádná externí služba se nevolá. Pokud
   Streamlit běží na serveru, obrázek pochopitelně putuje na ten

@@ -98,3 +98,6 @@ config.local.json
 # pip-lock.txt
 # requirements.lock
 /.vs
+
+# Lokálně uložené účtenky (jen vytažená data, ne obrázky)
+data/receipts.json

@@ -1,194 +1,126 @@
-/* Main Styling for SkenÚčtenek app */
+/* SkenÚčtenek – vzhled aplikace.
+   Drží se Streamlit tématu (.streamlit/config.toml), žádné křehké
+   selektory na interní emotion-cache třídy. */
 
-/* Color variables */
 :root {
-    --primary-color: #2196F3;    /* Blue */
-    --secondary-color: #4CAF50;  /* Green */
-    --accent-color: #FFC107;     /* Amber */
-    --background-color: #FFFFFF; /* White */
-    --text-color: #212121;       /* Dark Grey */
-    --error-color: #F44336;      /* Red */
-    --light-grey: #F5F5F5;
-    --medium-grey: #E0E0E0;
+    --brand: #1565c0;
+    --brand-dark: #0d47a1;
+    --surface: rgba(21, 101, 192, 0.05);
+    --border: rgba(21, 101, 192, 0.22);
+    --radius: 14px;
 }
 
-/* Global styles */
-body {
-    font-family: 'Roboto', sans-serif;
-    color: var(--text-color);
-    background-color: var(--background-color);
+.block-container {
+    padding-top: 2.2rem;
+    padding-bottom: 3rem;
+    max-width: 1280px;
 }
 
-/* Header styling */
-h1, h2, h3, h4, h5, h6 {
-    color: var(--primary-color);
+h1 { letter-spacing: -0.02em; }
+h2, h3 { letter-spacing: -0.01em; }
+
+/* Tlačítka: velká, dobře klikatelná i na mobilu */
+.stButton > button,
+.stDownloadButton > button,
+.stFormSubmitButton > button {
+    border-radius: 999px;
+    padding: 0.55rem 1.2rem;
+    font-weight: 600;
+    min-height: 2.75rem;
 }
 
-/* Streamlit specific styling */
-.stButton > button {
-    background-color: var(--primary-color);
-    color: white;
-    border-radius: 20px;
-    padding: 0.5rem 1rem;
-    font-weight: bold;
+.stButton > button[kind="primary"],
+.stDownloadButton > button[kind="primary"],
+.stFormSubmitButton > button[kind="primary"] {
+    background: linear-gradient(135deg, var(--brand), var(--brand-dark));
     border: none;
-    width: 100%;
+    box-shadow: 0 4px 14px rgba(21, 101, 192, 0.28);
 }
 
-.stButton > button:hover {
-    background-color: #0d8af0;
-    border: none;
+.stButton > button[kind="primary"]:hover,
+.stDownloadButton > button[kind="primary"]:hover,
+.stFormSubmitButton > button[kind="primary"]:hover {
+    filter: brightness(1.08);
 }
 
-/* Success button */
-button[data-baseweb="button"].st-emotion-cache-19rxjzo {
-    background-color: var(--secondary-color);
-}
-
-button[data-baseweb="button"].st-emotion-cache-19rxjzo:hover {
-    background-color: #3d9c40;
-}
-
-/* Error button */
-button[data-baseweb="button"].css-e5d9n:first-of-type {
-    background-color: var(--error-color);
-}
-
-button[data-baseweb="button"].css-e5d9n:first-of-type:hover {
-    background-color: #d32f2f;
-}
-
-/* Success/info/error boxes */
-.stAlert {
-    border-radius: 10px;
-    border-left-width: 10px;
-    padding: 1rem;
-}
-
-.stAlert > div {
-    padding: 0.5rem 0;
-}
-
-/* Form styling */
-[data-testid="stForm"] {
-    background-color: var(--light-grey);
-    padding: 1rem;
-    border-radius: 10px;
-    border: 1px solid var(--medium-grey);
-}
-
-/* Tabs styling */
+/* Záložky jako výrazná navigace */
 .stTabs [data-baseweb="tab-list"] {
-    gap: 8px;
+    gap: 0.4rem;
+    flex-wrap: wrap;
 }
 
 .stTabs [data-baseweb="tab"] {
-    background-color: white;
-    border-radius: 4px 4px 0 0;
-    gap: 1px;
-    padding: 10px 16px;
-    color: var(--text-color);
+    border-radius: 999px;
+    padding: 0.55rem 1.1rem;
+    font-weight: 600;
+    border: 1px solid var(--border);
 }
 
 .stTabs [aria-selected="true"] {
-    background-color: var(--primary-color) !important;
-    color: white !important;
+    background: var(--brand) !important;
+    color: #fff !important;
+    border-color: var(--brand);
 }
 
-/* Camera input */
-[data-testid="stCamera"] > div {
-    background-color: black;
-    border-radius: 10px;
-    border: 3px solid var(--primary-color);
+/* Formulář uložení účtenky jako karta */
+[data-testid="stForm"] {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 1.1rem 1.2rem 0.6rem;
+}
+
+/* Metriky v postranním panelu a nad seznamem */
+[data-testid="stMetric"] {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 0.7rem 0.9rem;
+}
+
+[data-testid="stMetricValue"] {
+    font-size: 1.45rem;
+    font-weight: 700;
+}
+
+/* Nahrávání souborů */
+[data-testid="stFileUploader"] section {
+    border: 2px dashed var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+}
+
+/* Náhled účtenky */
+[data-testid="stImage"] img {
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+}
+
+/* Seznam uložených účtenek */
+[data-testid="stDataFrame"] {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
     overflow: hidden;
 }
 
-[data-testid="stCamera"] > label {
-    background-color: var(--primary-color);
-    color: white;
-    padding: 0.5rem 1rem;
-    border-radius: 20px;
-    display: inline-block;
-    margin-bottom: 0.5rem;
+.stAlert { border-radius: var(--radius); }
+
+[data-testid="stSidebar"] {
+    border-right: 1px solid var(--border);
 }
 
-/* File uploader */
-[data-testid="stFileUploader"] > div:first-child {
-    width: 100%;
+.logo-container svg {
+    max-width: 120px;
+    height: auto;
 }
 
-[data-testid="stFileUploader"] > div:first-child > div {
-    background-color: var(--light-grey);
-    border: 2px dashed var(--primary-color);
-    border-radius: 10px;
-    padding: 1rem;
-}
-
-/* Excel download button */
-.download-button {
-    display: inline-block;
-    background-color: var(--secondary-color);
-    color: white;
-    padding: 0.75rem 1.5rem;
-    text-decoration: none;
-    border-radius: 30px;
-    font-weight: bold;
-    margin: 1rem 0;
-    text-align: center;
-    box-shadow: 0 2px 5px rgba(0,0,0,0.2);
-    transition: all 0.3s ease;
-}
-
-.download-button:hover {
-    background-color: #3d9c40;
-    box-shadow: 0 4px 8px rgba(0,0,0,0.2);
-    transform: translateY(-2px);
-    text-decoration: none;
-    color: white;
-}
-
-/* Expander styling */
-.streamlit-expanderHeader {
-    background-color: var(--light-grey);
-    border-radius: 5px;
-    padding: 0.5rem !important;
-    font-weight: bold;
-    border-left: 5px solid var(--primary-color);
-}
-
-.streamlit-expanderContent {
-    background-color: white;
-    border: 1px solid var(--medium-grey);
-    border-radius: 0 0 5px 5px;
-    padding: 1rem;
-}
-
-/* Mobile optimizations */
 @media (max-width: 768px) {
-    .stButton > button {
-        padding: 0.7rem 1rem;
-        font-size: 16px;
-    }
-    
-    h1 {
-        font-size: 24px;
-    }
-    
-    h2 {
-        font-size: 20px;
-    }
-    
-    h3 {
-        font-size: 18px;
-    }
-    
+    .block-container { padding-top: 1.2rem; }
+
     .stTabs [data-baseweb="tab"] {
-        padding: 8px 12px;
-        font-size: 14px;
+        padding: 0.5rem 0.8rem;
+        font-size: 0.95rem;
     }
-    
-    .download-button {
-        width: 100%;
-        text-align: center;
-    }
+
+    [data-testid="stMetricValue"] { font-size: 1.2rem; }
 }
